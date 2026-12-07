@@ -17,3 +17,6 @@ Thumbs.db
 verification/
 data/lab_measurements.csv
 data/gtfs/
+# Local captures and imported measurement data
+captures/
+*.pyc

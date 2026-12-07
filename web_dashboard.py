@@ -27,6 +27,7 @@ from demo_phase7_check import iso, port, await_state
 from train_sim import build_denm_events
 from evaluation import run_evaluation
 from rail_bridge import RailBridge
+from camera_bridge import validate_observation
 from vehicle_tracking import snapshot as tracking_snapshot
 
 EVAL_DIR = Path(__file__).parent / 'results'
@@ -392,7 +393,9 @@ class PanelTCP:
             eta = event['payload']['eta']
             if (self.last_dispatch and self.last_dispatch['train_id'] == train_id
                     and self.last_dispatch['eta'] == eta
-                    and self.last_dispatch.get('controller_processed')):
+                    and self.last_dispatch.get('controller_processed')
+                    and self.last_message is not None
+                    and self.last_message['payload'].get('observation_source') == event['payload'].get('observation_source')):
                 return {**self.last_dispatch, 'duplicate_skipped':True}
             # Increment monotonically so RSUs reject neither the new train nor
             # a newer forecast as stale. Time is simulated, not wall-clock.
@@ -635,16 +638,23 @@ class Handler(BaseHTTPRequestHandler):
         route = parsed.path
         params = parse_qs(parsed.query)
         size = int(self.headers.get('Content-Length','0'))
-        if size > 4096:
+        if size < 0 or size > 4096:
             return self.respond({'ok':False, 'error':'Request too large'}, 413)
         try:
             data = json.loads(self.rfile.read(size) or b'{}')
         except ValueError:
             return self.respond({'ok':False, 'error':'Invalid JSON'}, 400)
-        if route == '/api/rail/delay':
+        if not isinstance(data, dict):
+            return self.respond({'ok':False,'error':'Expected a JSON object'},400)
+        if route in ('/api/rail/delay','/api/rail/observation'):
             with RAIL_APPLY_LOCK:
                 try:
-                    train=RAIL.set_delay(data.get('train_id'),data.get('delay_minutes'))
+                    if route == '/api/rail/observation':
+                        obs=validate_observation(RAIL.dataset(), data)
+                        train=RAIL.set_delay(obs['train_id'],obs['delay_minutes'],
+                            observation_source=obs['observation_source'],observed_at=obs['observed_at'])
+                    else:
+                        train=RAIL.set_delay(data.get('train_id'),data.get('delay_minutes'))
                     if PANEL_TCP is not None:
                         delivery=(PANEL_TCP.send(train['train_id']) if train['delay_minutes']>0
                                   else PANEL_TCP.cancel_when_delay_cleared(train['train_id']))

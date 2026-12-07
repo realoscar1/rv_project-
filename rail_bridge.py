@@ -19,6 +19,7 @@ class RailBridge:
         self.source=Path(source)
         self.lock=RLock()
         self.delays={}
+        self.observations={}
 
     def dataset(self):
         with self.lock:
@@ -29,10 +30,14 @@ class RailBridge:
                 t['expected_arrival']=(datetime.fromisoformat(t['scheduled_arrival'])+
                                        timedelta(minutes=mins)).isoformat(timespec='seconds')
                 t['status']='delayed' if mins else 'scheduled'
-            d['data_quality']['delays']='CONTROLLED_SYNTHETIC_ONLY'
+                if t['train_id'] in self.observations:
+                    t.update(self.observations[t['train_id']])
+            d['data_quality']['delays']='CONTROLLED_LAB_INPUT_NOT_REALTIME' if any(
+                x.get('observation_source')=='OCR_ARRIVAL_CELL_CONFIRMED_LAB'
+                for x in self.observations.values()) else 'CONTROLLED_SYNTHETIC_ONLY'
             return d
 
-    def set_delay(self, train_id:str, minutes:int):
+    def set_delay(self, train_id:str, minutes:int, *, observation_source='PANEL_V6_SIMULATION_NOT_OCR', observed_at=None):
         if type(minutes) is not int or not 0<=minutes<=30:
             raise ValueError('delay_minutes must be an integer between 0 and 30')
         if not isinstance(train_id,str):raise ValueError('train_id must be a string')
@@ -40,6 +45,7 @@ class RailBridge:
         if train_id not in ids: raise ValueError('Unknown train_id')
         with self.lock:
             self.delays[train_id]=minutes
+            self.observations[train_id]={'observation_source':observation_source,'observed_at':observed_at}
         return next(t for t in self.dataset()['trains'] if t['train_id']==train_id)
 
     def event(self, train_id:str):
@@ -57,6 +63,6 @@ class RailBridge:
                 'station_id':d['station_id'],
                 'eta':t['expected_arrival'],
                 'delay_seconds':t['delay_minutes']*60,
-                'observation_source':'PANEL_V6_SIMULATION_NOT_OCR',
+                'observation_source':t.get('observation_source','PANEL_V6_SIMULATION_NOT_OCR'),
                 'timetable_source':'CP_PUBLISHED_SCHEDULE_NOT_REALTIME',
              })
