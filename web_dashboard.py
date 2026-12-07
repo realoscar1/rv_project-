@@ -48,6 +48,26 @@ if (ROOT / 'config' / 'scenario_oeiras_gtfs.json').exists():
 
 
 
+class DashboardRouter(ControllerRouter):
+    """Publish completion evidence only after the controller finishes processing."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.completed_messages = {}
+        self.completed_lock = threading.Lock()
+
+    def process(self, event):
+        result = super().process(event)
+        with self.completed_lock:
+            self.completed_messages[event['message_id']] = result
+            if len(self.completed_messages) > 1000:
+                self.completed_messages.pop(next(iter(self.completed_messages)))
+        return result
+
+    def completed(self, message_id):
+        with self.completed_lock:
+            return self.completed_messages.get(message_id)
+
+
 class Lab:
     def __init__(self, mode: str = 'approved', *, scenario_path=SCENARIO,
                  initial_clock=None):
@@ -71,7 +91,7 @@ class Lab:
         self.obu_ports = {x['obu_id']: port() for x in scenario['obus']}
         db = Path(self.work.name) / 'state.sqlite'
         self.thread_errors = []
-        self.router = ControllerRouter(self.cfg, auto_hold=True,
+        self.router = DashboardRouter(self.cfg, auto_hold=True,
                                        decision_policy=load_decision_policy(Path(scenario_path)),
                                        clock_reader=self.clock.now,
                                        sender=self._controller_to_rsu,
@@ -371,7 +391,8 @@ class PanelTCP:
             event = self.rail.event(train_id)
             eta = event['payload']['eta']
             if (self.last_dispatch and self.last_dispatch['train_id'] == train_id
-                    and self.last_dispatch['eta'] == eta):
+                    and self.last_dispatch['eta'] == eta
+                    and self.last_dispatch.get('controller_processed')):
                 return {**self.last_dispatch, 'duplicate_skipped':True}
             # Increment monotonically so RSUs reject neither the new train nor
             # a newer forecast as stale. Time is simulated, not wall-clock.
@@ -386,35 +407,42 @@ class PanelTCP:
                 self.last_dispatch=record
                 return record
             key=event['payload']['event_id']
-            # A TCP send alone is insufficient. Confirm the actual controller
-            # state, and separately inspect RSU processing.
+            router=self.lab.router
+            message_id=event['message_id']
+            # A stored event is not evidence that the controller has finished
+            # forwarding it or making its automatic decision.
             try:
-                await_state(lambda: self.lab.router.train_events.get(key, {}).get('payload',{}).get('eta')==eta,
-                            'controller stored latest V6 DENM')
-                processed=True
+                await_state(lambda: router.completed(message_id) is not None,
+                            'controller completed V6 DENM')
             except (AssertionError, TimeoutError):
-                processed=False
-            if processed:
+                pass
+            outcome=router.completed(message_id) or {}
+            processed=router.train_events.get(key, {}).get('message_id')==message_id and bool(outcome)
+            event_key=(event['payload']['train_trip_id'],key)
+
+            def confirmed_rsus():
+                return [r.config.rsu_id for r in self.lab.rsus.values()
+                        if r.train_events.get(event_key, {}).get('payload',{}).get('source_message_id')==message_id]
+
+            forwarded=set(outcome.get('forwarded_to',[]))
+            if processed and forwarded:
                 try:
-                    await_state(lambda: any((event['payload']['train_trip_id'],key)
-                        in r.train_events for r in self.lab.rsus.values()),
-                        'RSU stored V6 TRANSFER_EVENT')
+                    await_state(lambda: forwarded.issubset(confirmed_rsus()),
+                                'all forwarded RSUs stored this V6 TRANSFER_EVENT')
                 except (AssertionError, TimeoutError):
                     pass
-            # A controller decision (TCP send) is distinct from an operator
-            # response. In this demo the OBU is configured to approve; wait
-            # briefly for the actual routed response rather than claiming it.
-            decision=self.lab.router.auto_history[-1] if self.lab.router.auto_history else {}
+            decision=outcome.get('automatic_hold',{})
             if decision.get('status')=='AUTO_HOLD_SENT':
                 rid=decision.get('dispatch',{}).get('request_id')
                 if rid:
+                    def response_completed():
+                        response=router.hold_responses.get(rid)
+                        return bool(response and router.completed(response['message_id']))
                     try:
-                        await_state(lambda: rid in self.lab.router.hold_responses,
-                                    'OBU hold response returned through RSU',timeout=2.0)
-                    except AssertionError:
+                        await_state(response_completed,'controller completed OBU hold response',timeout=2.0)
+                    except (AssertionError, TimeoutError):
                         pass
-            rsus=[r.config.rsu_id for r in self.lab.rsus.values() if
-                (event['payload']['train_trip_id'],key) in r.train_events]
+            rsus=confirmed_rsus()
             hold=next((h for h in self.lab.router.active_holds.values()
                        if h.get('event_id') == key and h.get('state') == 'ACTIVE'),None)
             result={'train_id':train_id,'eta':eta,'event_id':key,
