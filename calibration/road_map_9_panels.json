@@ -1,0 +1,50 @@
+{
+  "project": "MobiLink",
+  "configuration_status": "LAB_CONFIRMED_RSU_BLOCKS_CENTRES_ASSUMED_PENDING_PHYSICAL_MARKER_CHECK",
+  "reference_system": "Route longitudinal coordinate s in metres from the START line; +s points toward END. This is a path coordinate, not GPS.",
+  "panel_count": 9,
+  "panel_length_m": 0.6,
+  "panel_width_m": 0.6,
+  "route_length_m": 5.4,
+  "origin": {
+    "name": "START",
+    "s_m": 0
+  },
+  "destination": {
+    "name": "END",
+    "s_m": 5.4
+  },
+  "rsu_spacing_interpretation": "Confirmed by user: RSU1 on block 3, RSU2 on block 6, RSU3 on block 9; virtual reference positions are at block centres unless physical marks indicate otherwise.",
+  "rsus": [
+    {
+      "id": "RSU1",
+      "panel_index": 3,
+      "s_m": 1.5,
+      "type": "VIRTUAL_SOFTWARE_COORDINATE",
+      "coverage_radius_m": null
+    },
+    {
+      "id": "RSU2",
+      "panel_index": 6,
+      "s_m": 3.3,
+      "type": "VIRTUAL_SOFTWARE_COORDINATE",
+      "coverage_radius_m": null
+    },
+    {
+      "id": "RSU3",
+      "panel_index": 9,
+      "s_m": 5.1,
+      "type": "VIRTUAL_SOFTWARE_COORDINATE",
+      "coverage_radius_m": null
+    }
+  ],
+  "bus_stop_s_m": null,
+  "physical_measurements_required": [
+    "verify the markers are centred on blocks 3, 6 and 9",
+    "actual panel junctions and track length",
+    "bus stop position",
+    "vehicle travel time",
+    "position measurement method"
+  ],
+  "hardware_notes": "RSUs run in software on the PC; no RSU Raspberry Pi hardware is required. Car/camera Raspberry Pi usage follows the laboratory setup."
+}
