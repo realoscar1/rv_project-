@@ -4,13 +4,13 @@ Cooperative multimodal transport coordination: Oeiras railway station to IST Tag
 
 ## Run (Windows)
 
-Clone the integration branch. Python 3.10+ is required for the backend. Run INICIAR_SIMULADOR.bat, or:
+Clone the main branch. Python 3.10+ is required for the backend. Run INICIAR_SIMULADOR.bat, or:
 
 ```bash
 python web_dashboard.py --port 0 --open-browser
 ```
 
-The dashboard prints its local HTTP URL. No external dependencies are required for the main application; matplotlib is optional for generating plots.
+The dashboard prints its local HTTP URL and opens the Lab Operations Center at /lab/. It combines rail controls, the two-bus road, ETA predictions, network activity, HOLD decisions and reviewed camera observations. No external dependencies are required for the main application; matplotlib is optional for generating plots.
 
 - **Panel V6 integrated**: select CP 08:45 and apply +5 minutes. Inspect the TCP network and HOLD state. Clearing the delay cancels the demo hold.
 - **Calibration**: open /calibration/, record three or more complete runs per bus and export CSV. Copy it to data/lab_measurements.csv (kept local by default).
@@ -27,6 +27,9 @@ The dashboard prints its local HTTP URL. No external dependencies are required f
 | painel_v6_integrado/ | Integrated panel |
 | web_dashboard.py, index.html | Local HTTP dashboard and TCP network |
 | calibration/, vehicle_tracking.py, tracking.html | Speed calibration, position and ETA |
+| lab_dashboard.html | Unified lab operations center |
+| photo_to_mobilink.py, camera_capture.py, camera_bridge.py | Original OCR, Pi image capture and reviewed-arrival integration |
+| hardware/lab_stack/, hardware/vehicle_adapter.py | Original team C-ITS source and supervised motor adapter |
 | tests/, check_*.py, demo_*.py | Unit and integration checks |
 | results/, docs/ | Earlier experiments and documentation |
 
@@ -37,8 +40,13 @@ python -m unittest discover -s tests -q
 python -m unittest discover -s calibration/tests -q
 python check_phase12_tcp.py
 python check_tracking_web.py
+python check_lab_integration.py
 ```
 
 ## Data and scope
 
-RSUs are **software-only**, at blocks 3, 6 and 9 (provisional centre positions: 1.50, 3.30 and 5.10 m). The model uses longitudinal path coordinates, not GPS. Calibration uses observer-recorded timestamps; until CSV measurements exist the example speeds are not measured. The physical motor, camera/OCR and sensor interfaces are not yet integrated. HOLD in the TCP scenario is approved by a simulated operator, not a physical command. No ETSI ASN.1 or ITS-G5 radio is claimed. The CP timetable is a published reference snapshot, the bus departures 08:51 and 08:57 are synthetic, and GTFS import remains to be validated. The timetable simulation and laboratory motion use separate clocks; the tracking UI displays the OBU's TCP HOLD state without automatically stopping the model. Historical documents in docs/history/ describe earlier releases and may contain older hardware assumptions. Historical duplicate applications remain accessible on main and in Git history.
+RSUs are **software-only**, at blocks 3, 6 and 9 (provisional centre positions: 1.50, 3.30 and 5.10 m). The model uses longitudinal path coordinates, not GPS. Calibration uses observer-recorded timestamps; until CSV measurements exist the example speeds are not measured. The original camera OCR and team hardware sources are imported; the validated camera bridge publishes reviewed arrival observations through the shared panel. A supervised traction adapter can perform bounded dry-run tests against actual local TCP HOLD state. Actual Pi capture, GPIO motion, steering and physical sensor validation remain pending. The imported UDP multicast stack is isolated and is not yet interoperable with TCP. HOLD in the TCP scenario is approved by a simulated operator, not a physical command. No ETSI ASN.1 or ITS-G5 radio is claimed. The CP timetable is a published reference snapshot, the bus departures 08:51 and 08:57 are synthetic, and GTFS import remains to be validated. The timetable simulation and laboratory motion use separate clocks; the tracking UI displays the OBU's TCP HOLD state without automatically stopping the model. Historical documents in docs/history/ describe earlier releases and may contain older hardware assumptions. Historical duplicate applications remain accessible on main and in Git history.
+
+## Camera and vehicle setup
+
+See [Camera and hardware guide](docs/CAMERA_HARDWARE.md). The default PC execution requires no hardware or OCR dependencies. The physical adapter never starts motors from the dashboard; its opt-in GPIO mode is for bounded, manually supervised tests only.

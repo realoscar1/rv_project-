@@ -522,6 +522,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Expires', '0')
             self.end_headers()
             self.wfile.write(blob)
+        elif route == '/lab/':
+            blob = (ROOT / 'lab_dashboard.html').read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.send_header('Content-Length',str(len(blob)))
+            self.send_header('Cache-Control','no-store')
+            self.end_headers(); self.wfile.write(blob)
+            return
+        elif route == '/api/lab/status':
+            try:
+                elapsed = float(params.get('elapsed_s', ['0'])[0])
+                offset = float(params.get('bus2_start_s', ['2'])[0])
+                network = PANEL_TCP.snapshot() if PANEL_TCP else None
+                return self.respond({'ok':True, 'schedule':RAIL.dataset(),
+                    'network':network, 'tracking':tracking_snapshot(elapsed, offset, network),
+                    'hardware':{'mode':'SUPERVISED_LOCAL_ONLY','remote_motor_control':False,
+                                'camera':'VALIDATED_ARRIVAL_CELL_ADAPTER',
+                                'multicast':'SOURCE_IMPORTED_NOT_CONNECTED_TO_TCP'}})
+            except (ValueError, OSError) as exc:
+                return self.respond({'ok':False,'error':str(exc)},400)
         elif route == '/api/tracking':
             try:
                 elapsed = float(params.get('elapsed_s', ['0'])[0])
@@ -718,7 +738,7 @@ def main():
     PANEL_TCP = PanelTCP(RAIL)
     with ThreadingHTTPServer(('127.0.0.1',args.port), Handler) as server:
         port = server.server_address[1]
-        url = f'http://127.0.0.1:{port}/?version=oeiras-hybrid'
+        url = f'http://127.0.0.1:{port}/lab/'
         print(f'\nMobiLink VISUAL Oeiras Hybrid / Phase 12 TCP bridge: {url}\n'
               'Uses real local Python/TCP Phase 9 nodes; simulated times, trains and buses.\n'
               'Press Ctrl+C to close.\n', flush=True)

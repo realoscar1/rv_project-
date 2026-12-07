@@ -14,3 +14,5 @@ jobs:
       - run: python -m unittest discover -s calibration/tests -q
       - run: python check_phase12_tcp.py
       - run: python check_tracking_web.py
+      - run: python -m compileall -q hardware/lab_stack photo_to_mobilink.py camera_capture.py camera_bridge.py
+      - run: python check_lab_integration.py
