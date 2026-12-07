@@ -27,6 +27,7 @@ from demo_phase7_check import iso, port, await_state
 from train_sim import build_denm_events
 from evaluation import run_evaluation
 from rail_bridge import RailBridge
+from vehicle_tracking import snapshot as tracking_snapshot
 
 EVAL_DIR = Path(__file__).parent / 'results'
 EVAL_LOCK = threading.Lock()
@@ -490,6 +491,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Expires', '0')
             self.end_headers()
             self.wfile.write(blob)
+        elif route == '/api/tracking':
+            try:
+                elapsed = float(params.get('elapsed_s', ['0'])[0])
+                offset = float(params.get('bus2_start_s', ['2'])[0])
+                network = PANEL_TCP.snapshot() if PANEL_TCP else None
+                return self.respond(tracking_snapshot(elapsed, offset, network))
+            except (ValueError, OSError) as exc:
+                return self.respond({'ok': False, 'error': str(exc)}, 400)
+        elif route in ('/tracking/', '/calibration/'):
+            file = ROOT / ('tracking.html' if route == '/tracking/' else 'calibration/medir_velocidade.html')
+            blob = file.read_bytes()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(blob)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers(); self.wfile.write(blob)
+            return
         elif route == '/api/shared-schedule':
             # Published CP train times + imported static GTFS, if available.
             try:return self.respond(RAIL.dataset())

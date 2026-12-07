@@ -25,6 +25,8 @@
   <a href="/painel-v6/?mobilink=1" target="_blank" rel="noopener" style="display:inline-block;background:#276ea1;color:white;padding:9px 14px;border-radius:8px;text-decoration:none;font-weight:600">Abrir painel V6 integrado</a>
   <a href="/api/shared-schedule" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Ver JSON partilhado</a>
   <a href="/api/rail/network" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Ver Controller → RSUs → OBUs (TCP)</a>
+  <a href="/calibration/" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Calibrar carros</a>
+  <a href="/tracking/" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Localização e ETA</a>
 </section>
 
 <div class="intro"><div><div class="eyebrow">Simulação interativa · Estação de Oeiras</div><h1>Será que o autocarro deve esperar?</h1><p>Vê o que acontece quando um comboio se atrasa e os estudantes precisam de chegar ao IST Taguspark.</p></div><div class="footnote">Cenário didático · horários e procura simulados</div></div>
@@ -208,5 +210,6 @@ init();
  fetchSummary();
 })();
 </script>
+<section style="max-width:1120px;margin:24px auto;padding:20px;border:1px solid #dce5ef;border-radius:12px;background:white;color:#19334c"><h2>Laboratório — coordenadas e movimento</h2><p>RSUs virtuais nos blocos 3, 6 e 9. Estimativa de posição e ETA por segmentos; sem telemetria física.</p><p><a href="/calibration/" target="_blank">1. Cronómetro de calibração</a> · <a href="/tracking/" target="_blank">2. Dois autocarros e ETA</a> · <a href="/api/tracking" target="_blank">3. API de localização</a></p><p>Em modo HTML offline, abre <code>calibration/medir_velocidade.html</code> diretamente.</p></section>
 </body>
 </html>
