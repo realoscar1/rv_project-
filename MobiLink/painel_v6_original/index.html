@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel de Estação</title>
+    <link rel="stylesheet" href="style.css?v=2">
+</head>
+
+<body>
+
+<!-- Controlos da simulação (fora do ecrã) -->
+<section class="controls">
+    <div class="tabs">
+        <button class="tab active" id="departures">Partidas</button>
+        <button class="tab" id="arrivals">Chegadas</button>
+    </div>
+
+    <div class="station-control">
+        <label for="station">Estação:</label>
+        <select id="station">
+            <option value="Lisboa-Oriente">Lisboa - Oriente</option>
+            <option value="Lisboa-Santa Apolónia">Lisboa - Santa Apolónia</option>
+            <option value="Porto-Campanhã">Porto - Campanhã</option>
+            <option value="Coimbra-B">Coimbra-B</option>
+            <option value="Faro">Faro</option>
+            <optgroup label="Oeiras (Linha de Cascais)">
+                <option value="Oeiras">Oeiras</option>
+                <option value="Algés">Algés</option>
+                <option value="Cruz Quebrada">Cruz Quebrada</option>
+                <option value="Caxias">Caxias</option>
+                <option value="Paço de Arcos">Paço de Arcos</option>
+                <option value="Santo Amaro">Santo Amaro</option>
+            </optgroup>
+        </select>
+    </div>
+
+    <div class="right-controls">
+        <span class="simulation">● MODO SIMULADO</span>
+        <button id="fullscreen" title="Ecrã inteiro (F)">⛶ Ecrã inteiro</button>
+    </div>
+</section>
+
+<!-- Monitor da estação -->
+<div class="monitor">
+    <div class="screen" id="screen">
+
+        <header class="title-bar">
+            <div class="brand">
+                <span class="brand-icon"></span>
+                <span class="brand-text">
+                    <span id="station-name">Lisboa - Oriente</span>
+                    <small>Painel Ferroviário</small>
+                </span>
+            </div>
+            <h1 id="board-title">PARTIDAS / DEPARTURES</h1>
+            <div id="clock">00:00</div>
+        </header>
+
+        <table class="board">
+            <colgroup>
+                <col class="c-time">
+                <col class="c-dest">
+                <col class="c-line">
+                <col class="c-train">
+                <col class="c-obs">
+            </colgroup>
+            <thead>
+                <tr>
+                    <th>HORA</th>
+                    <th id="dest-header">DESTINO</th>
+                    <th class="center">LN</th>
+                    <th class="center">COMBOIO</th>
+                    <th>OBSERVAÇÕES</th>
+                </tr>
+            </thead>
+            <tbody id="train-list"></tbody>
+        </table>
+
+        <footer class="ticker">
+            <div id="message"></div>
+        </footer>
+
+    </div>
+</div>
+
+<p class="note">Horários fictícios para simulação · Atualizado às <span id="update-time"></span></p>
+
+<script src="app.js?v=2"></script>
+</body>
+</html>

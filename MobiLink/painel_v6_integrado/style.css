@@ -1,0 +1,350 @@
+* {
+    box-sizing: border-box;
+}
+
+:root {
+    --screen-bg: #06063a;
+    --row-text: #ffffff;
+    --header-blue: #3434d6;
+    --title-blue: #2b2bd2;
+    --line-yellow: #f3ea6a;
+    --obs-green: #2fd39a;
+    --ticker-blue: #3a3ae6;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    padding: 20px;
+    background: radial-gradient(circle at 50% 0%, #3a3d42 0%, #1a1b1e 70%);
+    font-family: "Arial Narrow", "Roboto Condensed", "Helvetica Neue", Arial, sans-serif;
+    color: #ddd;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 18px;
+}
+
+/* ---------- Controlos ---------- */
+
+.controls {
+    width: min(96vw, 1400px);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-family: Arial, sans-serif;
+    font-size: 13px;
+}
+
+.tabs,
+.station-control,
+.right-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+button,
+select {
+    padding: 8px 14px;
+    border-radius: 5px;
+    border: 1px solid #4a4d55;
+    background: #2a2c31;
+    color: #e5e5e5;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.tab.active {
+    background: var(--header-blue);
+    border-color: var(--header-blue);
+    color: white;
+    font-weight: bold;
+}
+
+.simulation {
+    color: #ffd500;
+    font-weight: bold;
+    font-size: 11px;
+    letter-spacing: 1px;
+}
+
+.note {
+    margin: 0;
+    font-family: Arial, sans-serif;
+    font-size: 11px;
+    color: #7d828c;
+}
+
+/* ---------- Monitor ---------- */
+
+.monitor {
+    width: min(96vw, 1400px);
+    padding: 1.4%;
+    background: linear-gradient(#2d2f33, #1c1d20);
+    border-radius: 14px;
+    border: 1px solid #44474d;
+    box-shadow:
+        0 25px 60px #000a,
+        inset 0 1px 0 #ffffff1a;
+}
+
+.screen {
+    container-type: inline-size;
+    background: var(--screen-bg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 2px solid #000;
+}
+
+/* Ecrã inteiro: só o ecrã do painel */
+.screen:fullscreen {
+    width: 100vw;
+    height: 100vh;
+    border: none;
+}
+
+/* ---------- Barra de título ---------- */
+
+.title-bar {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+    padding: 0.5cqw 1.2cqw;
+    background: linear-gradient(#ffffff, #dfe4f7);
+    color: var(--title-blue);
+}
+
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 0.6cqw;
+    min-width: 0;
+}
+
+.brand-icon {
+    width: 2.6cqw;
+    height: 2.6cqw;
+    flex-shrink: 0;
+    border-radius: 0.3cqw;
+    background:
+        linear-gradient(135deg, transparent 45%, #fff 45% 55%, transparent 55%),
+        linear-gradient(#3f6fd8, #1a3fa8);
+}
+
+.brand-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.05;
+    font-family: Arial, sans-serif;
+    font-size: 1.15cqw;
+    font-weight: bold;
+    color: #1a3fa8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.brand-text small {
+    font-size: 0.85cqw;
+    font-weight: normal;
+    color: #4b5f9a;
+}
+
+#board-title {
+    margin: 0;
+    font-size: 3.6cqw;
+    font-weight: bold;
+    letter-spacing: 0.05cqw;
+    white-space: nowrap;
+}
+
+#clock {
+    justify-self: end;
+    font-size: 1.9cqw;
+    font-weight: bold;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Tabela ---------- */
+
+.board {
+    width: 100%;
+    flex: 1;
+    border-collapse: collapse;
+    table-layout: fixed;
+}
+
+.c-time  { width: 11%; }
+.c-dest  { width: 39%; }
+.c-line  { width: 6%; }
+.c-train { width: 17%; }
+.c-obs   { width: 27%; }
+
+.board thead th {
+    background: var(--header-blue);
+    color: white;
+    text-align: left;
+    font-size: 2.2cqw;
+    font-weight: bold;
+    padding: 0.25cqw 0.8cqw;
+    letter-spacing: 0.05cqw;
+}
+
+.board .center {
+    text-align: center;
+}
+
+.board tbody td {
+    color: var(--row-text);
+    font-weight: bold;
+    padding: 0 0.8cqw;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: clip;
+    text-shadow: 0 0 0.25cqw #ffffff55;
+    line-height: 1.1;
+}
+
+.board tbody tr {
+    height: 5.2cqw;
+}
+
+/* A faixa de avisos fica sempre por baixo da tabela, nunca por cima */
+.ticker {
+    flex-shrink: 0;
+    margin-top: auto;
+}
+
+.time {
+    font-size: 3.1cqw;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.05cqw;
+}
+
+.dest {
+    font-size: 3.1cqw;
+    letter-spacing: -0.08cqw;
+    text-transform: uppercase;
+}
+
+.line {
+    font-size: 3.1cqw;
+    text-align: center;
+    color: var(--line-yellow) !important;
+    text-shadow: 0 0 0.3cqw #f3ea6a66 !important;
+}
+
+.train {
+    font-size: 1.7cqw;
+    text-align: center;
+}
+
+.obs {
+    font-size: 1.75cqw;
+}
+
+/* Ícone verde do operador antes da observação */
+.obs::before {
+    content: "";
+    display: inline-block;
+    vertical-align: middle;
+    width: 2.2cqw;
+    height: 1.1cqw;
+    margin-right: 0.5cqw;
+    border: 0.32cqw solid var(--obs-green);
+    border-radius: 1cqw 0.3cqw 1cqw 0.3cqw;
+    box-shadow: 0 0 0.3cqw #2fd39a66;
+}
+
+.obs.cancelled,
+.obs.delayed,
+.obs.boarding {
+    color: var(--row-text);
+}
+
+/* Linhas vazias para manter sempre 8 linhas */
+.empty td {
+    text-shadow: none;
+}
+
+/* Comboio quase a partir/chegar: pisca */
+.blink .time,
+.blink .dest {
+    animation: blink 1s steps(2, start) infinite;
+}
+
+/* Quando um comboio sai: as linhas sobem uma posição e entra uma nova no fim */
+.board tbody tr.shift-up {
+    animation: shift-up 0.6s ease-out;
+}
+
+.board tbody tr.enter {
+    animation: enter-row 0.8s ease-out;
+}
+
+@keyframes shift-up {
+    from { transform: translateY(100%); }
+    to   { transform: translateY(0); }
+}
+
+@keyframes enter-row {
+    from { transform: translateY(100%); opacity: 0; }
+    to   { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes blink {
+    to { visibility: hidden; }
+}
+
+/* ---------- Faixa de mensagens ---------- */
+
+.ticker {
+    background: var(--ticker-blue);
+    color: white;
+    text-align: center;
+    font-family: Arial, sans-serif;
+    font-weight: bold;
+    font-size: 1.55cqw;
+    line-height: 1.35;
+    padding: 0.6cqw 1cqw;
+    min-height: 5.4cqw;
+    display: grid;
+    place-items: center;
+}
+
+#message {
+    transition: opacity 0.4s;
+}
+
+#message.fade {
+    opacity: 0;
+}
+
+/* ---------- Ecrãs pequenos ---------- */
+
+@media (max-width: 700px) {
+    body {
+        padding: 10px;
+    }
+
+    .controls {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .tabs button {
+        flex: 1;
+    }
+}
+
+/* Optional MobiLink timetable bridge, only enabled under /painel-v6/?mobilink=1 */
+.mobilink-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:4px 9px; background:#eaf6fe; border:1px solid #b9d6eb; border-radius:8px; color:#1f4960; font-size:12px; }
+.mobilink-controls[hidden] { display:none!important; }
+.mobilink-controls label { display:flex; flex-direction:column; font-size:11px; gap:2px; }
+.mobilink-controls select { max-width:165px; padding:4px; font-size:12px; }
+.mobilink-controls button { padding:7px; background:#247aad; border:0; color:white; border-radius:5px; cursor:pointer; }
+#mobilink-status {font-size:10px; max-width:160px;}

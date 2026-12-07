@@ -1,0 +1,162 @@
+{
+  "scenario_id": "OEIRAS_HISTORICAL_PLANNING_2026_10_22",
+  "station_id": "OEIRAS",
+  "controller_id": "CONTROLLER",
+  "train": {
+    "train_id": "TRAIN_1",
+    "trip_id": "CP_SIM_PILOT_OEIRAS",
+    "event_id": "TRAIN_DELAY_PILOT",
+    "scheduled_arrival": "2026-10-22T08:44:00+01:00",
+    "updates": [
+      {
+        "timestamp": "2026-10-22T08:43:00+01:00",
+        "eta": "2026-10-22T08:47:00+01:00"
+      }
+    ]
+  },
+  "controller": {
+    "listen_host": "127.0.0.1",
+    "listen_port": 8765,
+    "transfer_seconds": 240,
+    "target_stop_ids": [
+      "OEIRAS_P8",
+      "OEIRAS_P5",
+      "OEIRAS_P10"
+    ],
+    "buffer_seconds": 0,
+    "max_hold_seconds": 180,
+    "transferring_passengers": 10,
+    "min_net_benefit_seconds": 1,
+    "max_status_age_seconds": 300,
+    "minimum_response_seconds": 10
+  },
+  "rsus": [
+    {
+      "rsu_id": "RSU_1",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8771,
+      "served_stop_ids": [
+        "OEIRAS_P8"
+      ]
+    },
+    {
+      "rsu_id": "RSU_2",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8772,
+      "served_stop_ids": [
+        "OEIRAS_P5"
+      ]
+    },
+    {
+      "rsu_id": "RSU_3",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8773,
+      "served_stop_ids": [
+        "OEIRAS_P10"
+      ]
+    }
+  ],
+  "obus": [
+    {
+      "obu_id": "OBU_1",
+      "its_station_id": 101,
+      "rsu_id": "RSU_1",
+      "route_id": "1523",
+      "trip_id": "BUS_SIM_1523_20261022",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P8",
+      "stop_sequence": [
+        "OEIRAS_P8",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "service_status": "AT_STOP",
+      "departure_time": "2026-10-22T08:50:00+01:00",
+      "occupancy": 20,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8781,
+      "destination_arrival_time": "2026-10-22T09:23:00+01:00",
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_2",
+      "its_station_id": 102,
+      "rsu_id": "RSU_2",
+      "route_id": "1529",
+      "trip_id": "BUS_SIM_1529_20261022",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P5",
+      "stop_sequence": [
+        "OEIRAS_P5",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "service_status": "AT_STOP",
+      "departure_time": "2026-10-22T08:50:00+01:00",
+      "occupancy": 12,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8782,
+      "destination_arrival_time": "2026-10-22T09:25:00+01:00",
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_3",
+      "its_station_id": 103,
+      "rsu_id": "RSU_3",
+      "route_id": "1612",
+      "trip_id": "BUS_SIM_1612_20261022",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P10",
+      "stop_sequence": [
+        "OEIRAS_P10",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 1,
+      "service_status": "DEPARTED",
+      "departure_time": "2026-10-22T08:32:00+01:00",
+      "occupancy": 8,
+      "can_hold": false,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8783,
+      "destination_arrival_time": "2026-10-22T09:05:00+01:00",
+      "downstream_impact_passenger_seconds": 0
+    }
+  ],
+  "scenario_metadata": {
+    "status": "HISTORICAL_PLANNING_REFERENCE_NOT_VERIFIED_AS_CURRENT",
+    "reference_date": "2026-10-22",
+    "reference_timezone": "Europe/Lisbon (UTC+01:00 on 2026-10-22)",
+    "bus_reference": "Moovit route planning screenshot provided by the project user, requested arrival at IST Taguspark 09:30 on 2026-10-22; historical planning snapshot, NOT current real-time bus data",
+    "train_reference": "SIMULATED 08:44 train arrival and 08:47 revised ETA, NOT a validated CP service",
+    "transfer_reference": "240 seconds illustrative; must measure walking time separately for P5, P8, P10",
+    "rsu_reference": "Logical test-zone assignment; hardware positions and coverage NOT measured",
+    "occupancy_reference": "Simulated; no actual bus occupancy or number of transferring passengers",
+    "notes": "Planner snapshot provided by the user for Thu 22 Oct 2026; must NOT be interpreted as valid at any later date. No later departures after 08:50 are known, so unsafe to claim successful holds without the subsequent service. Train time, demand, walking, coordinates, RSU zones and occupancy are hypothetical.",
+    "official_references": [
+      "https://api.carrismetropolitana.pt/gtfs",
+      "https://github.com/carrismetropolitana/api",
+      "https://www.cp.pt/"
+    ],
+    "display_name": "Oeiras → IST Taguspark — 22 Oct 2026 (historical planning snapshot)",
+    "class_start": "2026-10-22T09:30:00+01:00",
+    "evaluation_now": "2026-10-22T08:43:00+01:00",
+    "stop_id_type": "Local pilot aliases P5/P8/P10; not official GTFS stop_ids"
+  }
+}

@@ -1,0 +1,55 @@
+% Insert into the MobiLink Prism report where experimental results are discussed.
+% This section presents SIMULATED results, not field measurements.
+% Requires \usepackage{graphicx} in the report preamble.
+\section{Experimental Evaluation}
+\subsection{Simulation Setup}
+MobiLink was evaluated using \textbf{500 synthetic paired scenarios} (random seed 42).
+The scenarios vary train delays, estimated and actual train arrival times, walking time,
+transfer demand, bus occupancy, downstream delay assumptions, and operator responses.
+Both baselines use identical external conditions. The simulation reuses the implemented
+\texttt{assess\_connection} decision engine, but is not an end-to-end radio experiment.
+The Oeiras-to-IST Taguspark journey is represented by an illustrative or historical planning snapshot,
+not verified live schedules. Reference: Oeiras laboratory demonstration (synthetic). Status: SYNTHETIC-LABORATORY-DEMONSTRATION.
+
+\subsection{Results}
+\begin{table}[htbp]
+\centering
+\caption{Synthetic fixed-schedule and MobiLink comparison (n=500).}
+\begin{tabular}{lrr}
+\hline
+Metric & Fixed schedule & MobiLink \\
+\hline
+First-bus connection (\%) & 29.4 & 45.0 \\
+Any known bus connection (\%) & 95.8 & 95.8 \\
+Arrival at campus by 09:30 (\%) & 86.2 & 88.0 \\
+Mean stop waiting time (min) & 2.27 & 1.8 \\
+\hline
+\end{tabular}
+\end{table}
+A total of 192 holds were requested, of which 140 were applied following
+simulated operator approval. This introduced 244.0 minutes of cumulative bus delay
+across all simulated trials. These are simulated outcomes for the selected scenario, not a measured improvement
+in railway or bus operations. Any unknown onward connection is left censored.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{results/comparison_rates.png}
+    \caption{Simulated connection and arrival rates with and without MobiLink.}
+    \label{fig:phase11_comparison}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.9\linewidth]{results/delay_sensitivity.png}
+    \caption{Sensitivity of the first-bus connection rate to train delays in the synthetic scenarios.}
+    \label{fig:phase11_delay}
+\end{figure}
+
+\subsection{Limitations}
+These results describe a controlled scenario study, not measured transport performance.
+Passenger demand, downstream impacts, travel-time variation, and operator responses are
+synthetic assumptions. No later service after the two modeled buses is assumed, so
+21 scenarios lack a known onward arrival and their waiting times are excluded
+from the waiting-time mean. The evaluation does not estimate citywide effects,
+real-world driver compliance, ITS-G5 latency or rail operator integration. Field data
+and hardware experiments are required before claiming operational effectiveness.

@@ -1,0 +1,13 @@
+MobiLink Phase 11 — Synthetic Performance Evaluation
+
+Includes the Phase 9 multi-node TCP prototype and Visual V2, plus:
+- 500 controlled, paired synthetic scenarios (seed 42)
+- Python decision-engine evaluation, CSV/JSON outputs, metrics and plots
+- Integrated interactive results view served by web_dashboard.py
+- Report-ready LaTeX fragment for Prism
+- Local TCP loopback round-trip benchmark (NOT ETSI/C-ITS radio latency)
+- Regression tests + nine new evaluation tests
+
+Run INICIAR_SIMULADOR.bat on Windows (Python 3.10+).
+For plot regeneration: py -3 -m pip install matplotlib
+See README_FASE11.md.

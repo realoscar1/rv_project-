@@ -1,0 +1,11 @@
+MOBILINK — INTEGRAÇÃO PAINEL V6 + Oeiras timetable — 2026-11-30
+
+- Original V6 preserved; optional integrated V6 served by MobiLink backend.
+- 20 published CP weekday timetable observations at Oeiras (valid since 2026-11-08), demonstration date 2026-12-02.
+- Controlled synthetic delay through HTTP, coherent JSON and validated application DENM output.
+- Carris Metropolitana static GTFS importer ready; OFFICIAL BUS TRIPS NOT INCLUDED because download unavailable here.
+- Original fictitious TCP demonstration and historical October planning evaluation preserved.
+- 142/142 unit tests; V6 HTTP smoke; phase 6 & 9 TCP demos; JS syntax passed.
+- No camera/OCR modification; no real ITS-G5/ETSI ASN.1 packets or live holds.
+
+START HERE: COMECA_AQUI.txt and README_HYBRID_V6.md

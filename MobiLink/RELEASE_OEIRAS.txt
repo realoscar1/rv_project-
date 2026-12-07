@@ -1,0 +1,5 @@
+MobiLink complete package — Phase 11 + historical Oeiras pilot integration
+Tests: 138 unit tests + Phase 6/9 TCP regressions + HTTP scenario selection tested.
+Visual: synthetic scenario (preserved). Pilot: historical planning data 2026-10-22, NOT current.
+Live CP/GTFS feeds not connected; camera code not included.
+See README_OEIRAS_ATUALIZACAO.md.

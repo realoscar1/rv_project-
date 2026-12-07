@@ -1,0 +1,22 @@
+MOBILINK - SIMULADOR VISUAL V2
+
+Esta versao tem comboio, estudantes, autocarros e RSUs animados.
+
+1) Extrai este ZIP para uma PASTA NOVA.
+2) Abre a pasta "MobiLink_Visual_v2".
+3) Faz duplo clique em "INICIAR_SIMULADOR.bat".
+4) O browser abre automaticamente num endereco http://127.0.0.1:PORTA/?version=visual-v2.
+   A porta e escolhida automaticamente. Nao reutiliza o servidor antigo em :8000.
+5) Seleciona "Espera aprovada" e carrega em "Reproduzir simulacao".
+
+Se Python nao estiver instalado, o BAT abre apenas a demonstracao HTML (sem motor Python).
+Para confirmar que e a nova interface: no topo aparece "Visual Lab · Redes Veiculares · V2"
+E aparecem os botoes "Reproduzir simulacao" e "Proximo passo".
+
+IMPORTANTE: NAO uses o BAT da pasta antiga "MobiLink_Interactive" nem abres http://127.0.0.1:8000 manualmente.
+Se o browser continua na pagina antiga, fecha o separador anterior e abre o novo endereco que o BAT apresenta.
+
+Sem Python: abre "index.html" diretamente (modo demonstrativo).
+
+Para testar o backend: py -3 verify_dashboard.py
+Testes: py -3 -m unittest discover -s tests -q

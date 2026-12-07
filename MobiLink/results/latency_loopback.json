@@ -1,0 +1,8 @@
+{
+  "method": "localhost TCP message round-trip (encode/send/validate/ack)",
+  "scope": "Synthetic JSON message over loopback; excludes multi-hop C-ITS path and radio",
+  "samples": 100,
+  "median_ms": 0.227,
+  "p95_ms": 1.065,
+  "mean_ms": 0.4
+}
