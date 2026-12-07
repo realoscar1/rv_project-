@@ -13,7 +13,7 @@ import webbrowser
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -33,7 +33,8 @@ EVAL_LOCK = threading.Lock()
 RAIL = RailBridge()
 
 ROOT = Path(__file__).parent
-SCENARIO = ROOT / 'config' / 'scenario_oeiras_handover.json'  # Visual TCP demo ONLY (synthetic)
+SCENARIO = ROOT / 'config' / 'scenario_oeiras_handover.json'  # Existing visual TCP demo
+PANEL_SCENARIO = ROOT / 'config' / 'scenario_oeiras_panel_tcp.json'  # V6 TCP test: synthetic buses
 EVALUATION_PROFILES = {
     'demo': (ROOT / 'config' / 'scenario_oeiras.json', ROOT / 'results'),
     'pilot': (ROOT / 'config' / 'scenario_oeiras_pilot.json', ROOT / 'results' / 'oeiras_pilot'),
@@ -47,7 +48,8 @@ if (ROOT / 'config' / 'scenario_oeiras_gtfs.json').exists():
 
 
 class Lab:
-    def __init__(self, mode: str = 'approved'):
+    def __init__(self, mode: str = 'approved', *, scenario_path=SCENARIO,
+                 initial_clock=None):
         if mode not in ('approved', 'lost-response', 'rejected', 'silent'):
             raise ValueError('Invalid scenario mode')
         self.mode = mode
@@ -60,16 +62,16 @@ class Lab:
         self.lost_once = False
         self.work = tempfile.TemporaryDirectory(prefix='mobilink-interactive-')
         self.clock = SimulationClock(Path(self.work.name) / 'clock.json')
-        self.clock.set(iso('08:12:50'))
-        scenario = json.loads(SCENARIO.read_text(encoding='utf-8'))
+        self.clock.set(initial_clock or iso('08:12:50'))
+        scenario = json.loads(Path(scenario_path).read_text(encoding='utf-8'))
         self.train_messages = build_denm_events(scenario)
-        orig = load_controller_config(SCENARIO)
+        orig = load_controller_config(Path(scenario_path))
         self.cfg = replace(orig, listen_port=port(), rsus=tuple(replace(r, port=port()) for r in orig.rsus))
         self.obu_ports = {x['obu_id']: port() for x in scenario['obus']}
         db = Path(self.work.name) / 'state.sqlite'
         self.thread_errors = []
         self.router = ControllerRouter(self.cfg, auto_hold=True,
-                                       decision_policy=load_decision_policy(SCENARIO),
+                                       decision_policy=load_decision_policy(Path(scenario_path)),
                                        clock_reader=self.clock.now,
                                        sender=self._controller_to_rsu,
                                        state_store=StateStore(db, self.cfg.controller_id))
@@ -114,7 +116,7 @@ class Lab:
                 raise RuntimeError('A TCP node did not start')
         if self.thread_errors:
             raise RuntimeError('; '.join(self.thread_errors))
-        self.log('SYSTEM', 'LAB', 'READY', 'Python TCP nodes active; all timetable data simulated', 'system')
+        self.log('SYSTEM', 'LAB', 'READY', 'Python TCP nodes active; bus scenario synthetic', 'system')
 
     def log(self, kind, sender, receiver, details='', level='normal', dropped=False):
         with self.log_lock:
@@ -310,6 +312,155 @@ class Lab:
                     'error':self.error}
 
 
+class PanelTCP:
+    """Separate real-local-TCP lab for V6 events and intentionally synthetic buses.
+
+    Every POST /api/rail/delay delivers to this controller via localhost TCP,
+    not by calling ControllerRouter.process directly. RSUs and OBUs use the
+    existing Phase 9 TCP applications and operator decision engine.
+    """
+    def __init__(self, rail: RailBridge):
+        self.rail = rail
+        self.lock = threading.RLock()
+        self.lab = Lab('approved', scenario_path=PANEL_SCENARIO,
+                       initial_clock='2026-12-02T08:48:00+00:00')
+        self.lab.router.config = replace(self.lab.router.config,
+            train_ids=frozenset(t['train_id'] for t in rail.dataset()['trains']))
+        self.last_dispatch = None
+        self.last_message = None
+        self.delivery_history = []
+        for obu in self.lab.obus.values():
+            obu.announce()
+        await_state(lambda: len(self.lab.router.bus_registry) >= 2,
+                    'V6 TCP buses registered')
+        self.lab.log('PANEL_BRIDGE', 'PANEL_V6', 'LAB',
+                     'Ready: CP timetable plus synthetic 08:51 and 08:57 buses', 'success')
+
+    def _snapshot(self):
+        lab = self.lab
+        active = [dict(x) for x in lab.router.active_holds.values()]
+        return {
+            'simulation_clock':lab.clock.now(),
+            'mode':'TCP_JSON_LOCAL_SIMULATION',
+            'bus_timetable_source':'SYNTHETIC_INTEGRATION_DEMO_NOT_CARRIS_GTFS',
+            'train_timetable_source':'CP_PUBLISHED_WEEKDAY_SNAPSHOT_NOT_REALTIME',
+            'registered_buses':len(lab.router.bus_registry),
+            'buses':[{'obu_id':key,'route_id':node.config['route_id'],
+                'departure':node.config['departure_time'],
+                'authorized_departure':node.authorized_departure,
+                'hold_state':'ACTIVE' if node.active_request_id else 'NONE',
+                'rsu_id':node.rsu_id}
+                for key,node in lab.obus.items()],
+            'rsus':[{'rsu_id':key,'train_events':len(node.train_events),
+                     'observed_obus':sorted(node.cam_registry)}
+                    for key,node in lab.rsus.items()],
+            'holds':active,
+            'last_decision':lab.router.auto_history[-1] if lab.router.auto_history else None,
+            'last_dispatch':self.last_dispatch,
+            'events':lab.events[-90:],
+        }
+
+    def snapshot(self):
+        with self.lock:
+            return self._snapshot()
+
+    def send(self, train_id: str):
+        """Return evidence levels separately: send, controller, RSU, OBU."""
+        with self.lock:
+            event = self.rail.event(train_id)
+            eta = event['payload']['eta']
+            if (self.last_dispatch and self.last_dispatch['train_id'] == train_id
+                    and self.last_dispatch['eta'] == eta):
+                return {**self.last_dispatch, 'duplicate_skipped':True}
+            # Increment monotonically so RSUs reject neither the new train nor
+            # a newer forecast as stale. Time is simulated, not wall-clock.
+            ts = self.lab.clock.advance(1)
+            event['timestamp'] = ts
+            self.lab.log('DENM','PANEL_V6','CONTROLLER', self.lab._description(event))
+            try:
+                send_tcp('127.0.0.1', self.lab.cfg.listen_port, event)
+            except OSError as exc:
+                record={'train_id':train_id,'eta':eta,'sent_to_controller':False,
+                        'controller_processed':False,'error':str(exc),'status':'TCP_SEND_FAILED'}
+                self.last_dispatch=record
+                return record
+            key=event['payload']['event_id']
+            # A TCP send alone is insufficient. Confirm the actual controller
+            # state, and separately inspect RSU processing.
+            try:
+                await_state(lambda: self.lab.router.train_events.get(key, {}).get('payload',{}).get('eta')==eta,
+                            'controller stored latest V6 DENM')
+                processed=True
+            except (AssertionError, TimeoutError):
+                processed=False
+            if processed:
+                try:
+                    await_state(lambda: any((event['payload']['train_trip_id'],key)
+                        in r.train_events for r in self.lab.rsus.values()),
+                        'RSU stored V6 TRANSFER_EVENT')
+                except (AssertionError, TimeoutError):
+                    pass
+            # A controller decision (TCP send) is distinct from an operator
+            # response. In this demo the OBU is configured to approve; wait
+            # briefly for the actual routed response rather than claiming it.
+            decision=self.lab.router.auto_history[-1] if self.lab.router.auto_history else {}
+            if decision.get('status')=='AUTO_HOLD_SENT':
+                rid=decision.get('dispatch',{}).get('request_id')
+                if rid:
+                    try:
+                        await_state(lambda: rid in self.lab.router.hold_responses,
+                                    'OBU hold response returned through RSU',timeout=2.0)
+                    except AssertionError:
+                        pass
+            rsus=[r.config.rsu_id for r in self.lab.rsus.values() if
+                (event['payload']['train_trip_id'],key) in r.train_events]
+            hold=next((h for h in self.lab.router.active_holds.values()
+                       if h.get('event_id') == key and h.get('state') == 'ACTIVE'),None)
+            result={'train_id':train_id,'eta':eta,'event_id':key,
+                    'sent_to_controller':True,
+                    'controller_processed':processed,
+                    'rsu_confirmed':rsus,
+                    'hold_approved_by_simulated_operator':bool(hold),
+                    'hold_obu_id':hold['obu_id'] if hold else None,
+                    'status':'CONTROLLER_PROCESSED' if processed else 'TCP_SENT_PROCESSING_UNCONFIRMED',
+                    'duplicate_skipped':False}
+            self.last_dispatch=result
+            self.last_message=event
+            self.delivery_history.append(result)
+            self.delivery_history=self.delivery_history[-100:]
+            return result
+
+    def cancel_when_delay_cleared(self, train_id: str):
+        """Send explicit HOLD_CANCEL for a cleared synthetic delay, if active."""
+        with self.lock:
+            affected=[]
+            key='PANEL_SIM_'+train_id
+            for rid,hold in list(self.lab.router.active_holds.items()):
+                if hold.get('event_id')!=key or hold.get('state')!='ACTIVE':
+                    continue
+                self.lab.clock.advance(1)
+                result=self.lab.router.issue_hold_control(rid,'HOLD_CANCEL',
+                    timestamp=self.lab.clock.now(),reason='PANEL_DELAY_CLEARED')
+                if result['status']=='SENT_NOT_ACKNOWLEDGED':
+                    try:
+                        await_state(lambda: self.lab.router.active_holds[rid]['state']=='CANCELLED',
+                                    'HOLD_CANCEL response confirmed')
+                    except (AssertionError, TimeoutError):
+                        pass
+                confirmed = self.lab.router.active_holds[rid]['state']=='CANCELLED'
+                affected.append({'request_id':rid,
+                                 'status':'CANCELLED_CONFIRMED' if confirmed else result['status']})
+            self.lab.log('PANEL_CLEAR','PANEL_V6','CONTROLLER',
+                         f'Delay cleared for {train_id}; {len(affected)} cancellations')
+            self.last_dispatch={'train_id':train_id,'eta':None,
+                'status':'DELAY_CLEARED','sent_to_controller':False,
+                'controller_processed':False, 'cancel_requests':affected}
+            return self.last_dispatch
+
+
+PANEL_TCP = None
+RAIL_APPLY_LOCK = threading.Lock()
+
 LAB = None
 LAB_LOCK = threading.Lock()
 
@@ -344,10 +495,22 @@ class Handler(BaseHTTPRequestHandler):
             try:return self.respond(RAIL.dataset())
             except (OSError,ValueError) as exc:return self.respond({'ok':False,'error':str(exc)},503)
         elif route == '/api/rail/event':
-            # Validated simulated DENM-style application JSON; no TCP dispatch.
-            try:return self.respond({'ok':True,'message':RAIL.event(params.get('train_id',[''])[0]),
-                'sent_to_controller':False})
+            # Preview event; delivery evidence is only on /api/rail/network.
+            try:
+                event=RAIL.event(params.get('train_id',[''])[0])
+                last=PANEL_TCP.snapshot()['last_dispatch'] if PANEL_TCP else None
+                delivered=bool(last and last.get('train_id')==event['sender_id'] and
+                               last.get('eta')==event['payload']['eta'] and
+                               last.get('controller_processed'))
+                if delivered and PANEL_TCP.last_message:
+                    event=PANEL_TCP.last_message  # exact transmitted message_id
+                return self.respond({'ok':True,'message':event,
+                                     'sent_to_controller':delivered,
+                                     'message_is_preview':not delivered,
+                                     'delivery_evidence':'/api/rail/network'})
             except (ValueError,OSError) as exc:return self.respond({'ok':False,'error':str(exc)},400)
+        elif route == '/api/rail/network':
+            return self.respond({'ok':True,'network':PANEL_TCP.snapshot() if PANEL_TCP else None})
         elif route.startswith('/painel-v6/'):
             # Allowlists: no arbitrary filesystem traversal or remote files.
             from mimetypes import guess_type
@@ -433,11 +596,19 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.respond({'ok':False, 'error':'Invalid JSON'}, 400)
         if route == '/api/rail/delay':
-            try:
-                train=RAIL.set_delay(data.get('train_id'),data.get('delay_minutes'))
-            except (ValueError,OSError) as exc:
-                return self.respond({'ok':False,'error':str(exc)},400)
-            return self.respond({'ok':True,'train':train,'simulation_only':True})
+            with RAIL_APPLY_LOCK:
+                try:
+                    train=RAIL.set_delay(data.get('train_id'),data.get('delay_minutes'))
+                    if PANEL_TCP is not None:
+                        delivery=(PANEL_TCP.send(train['train_id']) if train['delay_minutes']>0
+                                  else PANEL_TCP.cancel_when_delay_cleared(train['train_id']))
+                    else:
+                        delivery={'status':'TCP_NETWORK_UNAVAILABLE','sent_to_controller':False,
+                                  'controller_processed':False}
+                except (ValueError,OSError) as exc:
+                    return self.respond({'ok':False,'error':str(exc)},400)
+                return self.respond({'ok':True,'train':train,'simulation_only':True,
+                                     'delivery':delivery})
         if route == '/api/evaluate':
             profile=data.get('scenario','pilot')
             if profile not in EVALUATION_PROFILES:
@@ -482,16 +653,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    global LAB
+    global LAB, PANEL_TCP
     parser = argparse.ArgumentParser()
     parser.add_argument('--port',type=int,default=0, help='HTTP port; 0 selects an available port automatically')
     parser.add_argument('--open-browser',action='store_true', help='Open this instance in the default browser')
     args = parser.parse_args()
     LAB = Lab()
+    PANEL_TCP = PanelTCP(RAIL)
     with ThreadingHTTPServer(('127.0.0.1',args.port), Handler) as server:
         port = server.server_address[1]
         url = f'http://127.0.0.1:{port}/?version=oeiras-hybrid'
-        print(f'\nMobiLink VISUAL Oeiras Hybrid / Phase 11: {url}\n'
+        print(f'\nMobiLink VISUAL Oeiras Hybrid / Phase 12 TCP bridge: {url}\n'
               'Uses real local Python/TCP Phase 9 nodes; simulated times, trains and buses.\n'
               'Press Ctrl+C to close.\n', flush=True)
         if args.open_browser:

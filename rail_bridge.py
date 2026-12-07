@@ -52,7 +52,7 @@ class RailBridge:
         # reuse the same schema once actual observations have been validated.
         return make_message('DENM',sender_id=t['train_id'],receiver_id='CONTROLLER',
              timestamp=event_time,payload={
-                'event_id':f"PANEL_SIM_{train_id}_{t['delay_minutes']}",
+                'event_id':f"PANEL_SIM_{train_id}",
                 'train_trip_id':t['train_trip_id'],
                 'station_id':d['station_id'],
                 'eta':t['expected_arrival'],

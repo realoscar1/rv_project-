@@ -24,6 +24,7 @@
   <p style="margin:6px 0 12px;color:#62798b;font-size:13px">A versão integrada mostra os horários publicados para Oeiras e permite introduzir atrasos simulados. A animação principal abaixo permanece uma demonstração fictícia de rede, independente.</p>
   <a href="/painel-v6/?mobilink=1" target="_blank" rel="noopener" style="display:inline-block;background:#276ea1;color:white;padding:9px 14px;border-radius:8px;text-decoration:none;font-weight:600">Abrir painel V6 integrado</a>
   <a href="/api/shared-schedule" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Ver JSON partilhado</a>
+  <a href="/api/rail/network" target="_blank" rel="noopener" style="margin-left:12px;color:#276ea1;font-weight:600">Ver Controller → RSUs → OBUs (TCP)</a>
 </section>
 
 <div class="intro"><div><div class="eyebrow">Simulação interativa · Estação de Oeiras</div><h1>Será que o autocarro deve esperar?</h1><p>Vê o que acontece quando um comboio se atrasa e os estudantes precisam de chegar ao IST Taguspark.</p></div><div class="footnote">Cenário didático · horários e procura simulados</div></div>
@@ -74,7 +75,7 @@
     <label>Semente aleatória<input id="perfSeed" type="number" min="0" max="1000000" value="42"/></label>
     <button class="btn primary" id="perfStart">▶ Avaliar</button>
   </div>
-  <div class="perf-callout" style="margin-bottom:10px" id="pilotDetails">O cenário visual acima continua fictício. O painel V6 integrado pode ser aberto acima. Os horários Carris só entram na avaliação após importar o GTFS oficial.</div>
+  <div class="perf-callout" style="margin-bottom:10px" id="pilotDetails">A animação antiga permanece independente. O painel V6 integrado envia atrasos ao controlador TCP; consulta «Ver Controller → RSUs → OBUs». Os horários Carris só entram na avaliação após importar o GTFS oficial.</div>
   <div class="perf-callout" id="perfStatus">A iniciar... Os valores são calculados pelo Python quando o servidor está ligado.</div>
   <div id="perfData" hidden>
     <div class="perf-grid">

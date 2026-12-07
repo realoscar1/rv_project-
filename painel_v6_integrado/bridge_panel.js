@@ -6,6 +6,7 @@
   if(!enabled)return;
   let dataset=null;
   let lastError='';
+  let lastDelivery='';
   const $=id=>document.getElementById(id);
   const clock=s=>{
     try{return new Intl.DateTimeFormat('pt-PT',{timeZone:'Europe/Lisbon',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(s))}
@@ -42,7 +43,7 @@
        const delayed=x.delay_minutes>0;
        return `<tr><td class="time">${safe(clock(x.scheduled_arrival))}</td><td class="dest">${safe(x.origin_direction.startsWith('Cais')?'CAIS DO SODRÉ':'CASCAIS')}</td><td class="line">LC</td><td class="train">SUBU</td><td class="obs ${delayed?'delayed':''}">${delayed?'NOVA HORA: '+safe(clock(x.expected_arrival)):'HORÁRIO CP'}</td></tr>`
     }).join('');
-    $('mobilink-status').textContent=dataset.buses.length?dataset.buses.length+' partidas GTFS importadas':'Só CP: falta GTFS Carris';
+    $('mobilink-status').textContent=lastDelivery || (dataset.buses.length?dataset.buses.length+' partidas GTFS importadas':'Só CP: falta GTFS Carris; autocarros TCP simulados');
   }
   window.MobiLinkBridge={shouldRender,render};
   $('mobilink-controls').hidden=false;
@@ -59,6 +60,10 @@
       const resp=await fetch('/api/rail/delay',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({train_id:$('mobilink-train').value,delay_minutes:Number($('mobilink-delay').value)})});
       const j=await resp.json();if(!resp.ok||!j.ok)throw Error(j.error||'Erro a aplicar atraso');
+      const d=j.delivery||{};
+      lastDelivery = d.controller_processed
+        ? ('Controller recebeu · RSUs '+(d.rsu_confirmed||[]).join(', ')+(d.hold_approved_by_simulated_operator?' · HOLD APROVADO':' · Sem HOLD aprovado'))
+        : ('Estado: '+(d.status||'sem confirmação TCP'));
       await load();
     }catch(e){$('mobilink-status').textContent='Erro: '+e.message}
   });

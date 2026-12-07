@@ -1,0 +1,144 @@
+{
+  "scenario_id": "OEIRAS_PANEL_V6_TCP_INTEGRATION_20261202",
+  "station_id": "OEIRAS",
+  "controller_id": "CONTROLLER",
+  "train": {
+    "train_id": "CP_BOARD_20261202_CS_CAS_0845",
+    "trip_id": "CP_TIMETABLE_20261202_CS_CAS_0845",
+    "event_id": "PANEL_SIM_CP_BOARD_20261202_CS_CAS_0845",
+    "scheduled_arrival": "2026-12-02T08:45:00+00:00",
+    "updates": []
+  },
+  "controller": {
+    "listen_host": "127.0.0.1",
+    "listen_port": 8765,
+    "transfer_seconds": 180,
+    "target_stop_ids": [
+      "OEIRAS_P4",
+      "OEIRAS_P5"
+    ],
+    "buffer_seconds": 0,
+    "max_hold_seconds": 180,
+    "transferring_passengers": 12,
+    "min_net_benefit_seconds": 1,
+    "max_status_age_seconds": 300,
+    "minimum_response_seconds": 10
+  },
+  "rsus": [
+    {
+      "rsu_id": "RSU_1",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8771,
+      "served_stop_ids": [
+        "OEIRAS_P4"
+      ]
+    },
+    {
+      "rsu_id": "RSU_2",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8772,
+      "served_stop_ids": [
+        "OEIRAS_P4",
+        "OEIRAS_P5"
+      ]
+    },
+    {
+      "rsu_id": "RSU_3",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8773,
+      "served_stop_ids": [
+        "OEIRAS_REMOTE_STOP"
+      ]
+    }
+  ],
+  "obus": [
+    {
+      "obu_id": "OBU_1",
+      "its_station_id": 101,
+      "rsu_id": "RSU_1",
+      "route_id": "DEMO_BUS_A",
+      "trip_id": "DEMO_OEIRAS_0851",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P4",
+      "stop_sequence": [
+        "OEIRAS_P4",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "service_status": "AT_STOP",
+      "departure_time": "2026-12-02T08:51:00+00:00",
+      "occupancy": 10,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8781,
+      "destination_arrival_time": "2026-12-02T09:18:00+00:00",
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_2",
+      "its_station_id": 102,
+      "rsu_id": "RSU_2",
+      "route_id": "DEMO_BUS_B",
+      "trip_id": "DEMO_OEIRAS_0857",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P5",
+      "stop_sequence": [
+        "OEIRAS_P5",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "service_status": "APPROACHING",
+      "departure_time": "2026-12-02T08:57:00+00:00",
+      "occupancy": 12,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 3,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8782,
+      "destination_arrival_time": "2026-12-02T09:24:00+00:00",
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_3",
+      "its_station_id": 103,
+      "rsu_id": "RSU_3",
+      "route_id": "DEMO_OTHER",
+      "trip_id": "DEMO_OTHER_0857",
+      "direction_id": "AWAY_FROM_CAMPUS",
+      "stop_id": "OEIRAS_REMOTE_STOP",
+      "stop_sequence": [
+        "OEIRAS_REMOTE_STOP",
+        "OTHER_TERMINAL"
+      ],
+      "next_stop_index": 0,
+      "service_status": "APPROACHING",
+      "departure_time": "2026-12-02T09:05:00+00:00",
+      "occupancy": 8,
+      "can_hold": false,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 4,
+      "heading_deg": 275,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8783,
+      "destination_arrival_time": "2026-12-02T09:35:00+00:00",
+      "downstream_impact_passenger_seconds": 0
+    }
+  ],
+  "scenario_metadata": {
+    "reference_date": "2026-12-02",
+    "train_source": "CP_PUBLISHED_WEEKDAY_TIMETABLE_SAMPLE_NOT_LIVE",
+    "bus_source": "SYNTHETIC_FOR_CITS_TCP_INTEGRATION_ONLY",
+    "operator_approval": "SIMULATED_ONLY",
+    "notes": "Bus departures 08:51 and 08:57 are illustrative; they are NOT official Carris Metropolitana trips."
+  }
+}

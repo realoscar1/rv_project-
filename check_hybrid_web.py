@@ -44,12 +44,15 @@ def main():
         assert event['message']['type']=='DENM'
         assert event['message']['payload']['eta']==t['expected_arrival']
         assert event['message']['payload']['delay_seconds']==300
-        assert not event['sent_to_controller']
+        assert event['sent_to_controller']
+        assert updated['delivery']['controller_processed']
+        assert updated['delivery']['rsu_confirmed']
+        assert updated['delivery']['hold_approved_by_simulated_operator']
         assert all(x['id']!='official' for x in get(base+'/api/scenarios')['scenarios'])
         try: get(base+'/painel-v6/../../protocol.py')
         except HTTPError as e:assert e.code==404
         else:raise AssertionError('Unexpected path traversal')
-        print('HYBRID WEB SMOKE OK: shared schedule, integrated V6, set delay, event schema, profile guard')
+        print('HYBRID WEB SMOKE OK: shared schedule, V6 -> TCP controller -> RSUs -> OBU, profile guard')
     finally:
         server.terminate()
         try:server.wait(timeout=3)
