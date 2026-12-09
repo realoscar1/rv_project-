@@ -1,0 +1,689 @@
+"""Raspberry Pi: câmara a ler o painel de horários.
+
+Um só processo (a câmara só pode ser aberta por um processo de cada vez):
+  * stream ao vivo em http://<pi>:8000 (com a última leitura e o acerto do OCR)
+  * foto a cada 10 s, guardada em RAM (/dev/shm) num buffer circular de 5 fotos
+  * recorte + endireitamento do ecrã pelos 4 cantos (definidos clicando no stream)
+  * OCR com photo_to_mobilink.read_board
+  * votação: um comboio só é aceite quando 2 das 3 últimas fotos concordam
+  * eventos (supressões, novas horas) só quando algo muda → eventos.jsonl
+  * opcional: comparação com os dados verdadeiros do painel (/api/current) → acerto.csv
+  * opcional: envio de DENM para o controlador quando muda a hora de chegada do comboio configurado
+
+Exemplos:
+  python3 painel_cam.py
+  python3 painel_cam.py --truth http://192.168.1.50:8000/api/current
+  python3 painel_cam.py --truth http://192.168.1.50:8000/api/current --send --trip-train "SUBU 18413"
+"""
+import argparse
+import csv
+import io
+import json
+import logging
+import os
+import re
+import socketserver
+import threading
+import time
+import unicodedata
+import urllib.request
+from collections import Counter, defaultdict, deque
+from datetime import datetime, timedelta
+from http import server
+from pathlib import Path
+from threading import Condition
+
+from PIL import Image
+
+FIELDS = ("scheduled", "destination", "platform", "train", "status", "revised")
+COMPARE = ("scheduled", "destination", "platform", "train", "status")
+ALERT_STATUSES = {"cancelled", "revised_time"}
+TRAIN = r"[A-Z]{2,4} \d{3,5}"
+BASE = Path(__file__).resolve().parent
+
+try:
+    from alinhar_camera import detect_panel     # deteção automática do ecrã (mesma do alinhamento)
+except ImportError:
+    detect_panel = None
+
+
+# =====================================================================
+#  Processamento (funções puras: podem ser testadas sem câmara)
+# =====================================================================
+
+def straighten(image, corners, width=1920):
+    """Recorta o ecrã e corrige a perspetiva. corners = [TL, TR, BR, BL] em píxeis da foto."""
+    if not corners:
+        return image
+    (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = corners
+    dist = lambda ax, ay, bx, by: ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
+    w = (dist(tlx, tly, trx, try_) + dist(blx, bly, brx, bry)) / 2
+    h = (dist(tlx, tly, blx, bly) + dist(trx, try_, brx, bry)) / 2
+    size = (width, max(1, round(width * h / w)))
+    # QUAD: canto superior esquerdo, inferior esquerdo, inferior direito, superior direito
+    return image.transform(size, Image.Transform.QUAD,
+                           (tlx, tly, blx, bly, brx, bry, trx, try_),
+                           Image.Resampling.BICUBIC)
+
+
+class AutoCorners:
+    """Deteta o ecrã em cada foto e suaviza (mediana das últimas deteções) para não tremer."""
+
+    def __init__(self, keep=3):
+        self.recent = deque(maxlen=keep)
+
+    def update(self, image):
+        if detect_panel is None:
+            return None
+        corners, _title = detect_panel(image)
+        if corners:
+            # câmara mexeu muito? recomeça a média
+            if self.recent and max(abs(a - b) for p, q in zip(corners, self.recent[-1])
+                                   for a, b in zip(p, q)) > 60:
+                self.recent.clear()
+            self.recent.append(corners)
+        if not self.recent:
+            return None
+        return [[int(sorted(c[i][k] for c in self.recent)[len(self.recent) // 2]) for k in (0, 1)]
+                for i in range(4)]
+
+
+def norm(value):
+    """Normaliza texto para comparar: maiúsculas, sem acentos, sem espaços/pontuação."""
+    if value is None:
+        return ""
+    text = unicodedata.normalize("NFKD", str(value))
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+def ocr_rows(board):
+    """Converte a saída de read_board numa lista uniforme de comboios."""
+    rows = board.get("departures") or board.get("arrivals") or []
+    return [{
+        "scheduled": r["scheduled"],
+        "destination": r["destination"],
+        "platform": re.sub(r"\D", "", r["platform"] or ""),
+        "train": re.sub(r"\s+", " ", r["train"] or "").strip().upper(),
+        "status": r["status"],
+        "revised": r.get("revised_departure"),
+    } for r in rows]
+
+
+def truth_rows(truth):
+    return [{
+        "scheduled": t["scheduled"], "destination": t["destination"],
+        "platform": t["platform"], "train": t["train"],
+        "status": t["status"], "revised": t["revised_time"],
+    } for t in truth["trains"]]
+
+
+def compare(read, truth):
+    """Acerto por campo. As linhas são emparelhadas pela hora programada."""
+    by_time = {r["scheduled"]: r for r in read}
+    result = {"rows_truth": len(truth), "rows_read": len(read),
+              "rows_matched": 0, **{f: 0 for f in COMPARE}}
+    for t in truth:
+        r = by_time.get(t["scheduled"])
+        if not r:
+            continue
+        result["rows_matched"] += 1
+        for f in COMPARE:
+            result[f] += norm(r[f]) == norm(t[f])
+    total = len(truth) or 1
+    result["accuracy"] = round(sum(result[f] for f in COMPARE) / (total * len(COMPARE)), 3)
+    return result
+
+
+def consensus(history, min_votes=2):
+    """Votação campo a campo.
+
+    A hora programada identifica o comboio. Um comboio é aceite quando aparece em
+    pelo menos min_votes fotos; cada campo fica com o valor mais votado (valores
+    vazios não votam). Assim um número mal lido numa foto não estraga a linha toda.
+    """
+    seen = defaultdict(list)
+    for frame in history:
+        for row in frame:
+            seen[row["scheduled"]].append(row)
+    accepted = []
+    for scheduled, rows in seen.items():
+        if len(rows) < min_votes:
+            continue
+        merged = {"scheduled": scheduled, "votes": len(rows)}
+        for f in FIELDS[1:]:
+            values = [r[f] for r in rows if r[f]]
+            if f == "train":   # leituras com formato válido ("SUBU 16588") ganham às outras
+                values = [v for v in values if re.fullmatch(TRAIN, v)] or values
+            counter = Counter(values)
+            merged[f] = counter.most_common(1)[0][0] if counter else (None if f == "revised" else "")
+        # "revised" só faz sentido quando o estado vencedor é nova hora
+        if merged["status"] != "revised_time":
+            merged["revised"] = None
+        accepted.append(merged)
+    now = datetime.now()
+    rel = lambda hhmm: (int(hhmm[:2]) * 60 + int(hhmm[3:]) - now.hour * 60 - now.minute + 720) % 1440
+    return sorted(accepted, key=lambda r: rel(r["scheduled"]))
+
+
+def detect_changes(rows, known):
+    """Devolve só as novidades (supressão nova, nova hora nova/alterada)."""
+    events = []
+    for row in rows:
+        key = row["scheduled"]   # único em cada quadro; o nº do comboio pode ser mal lido
+        state = (row["status"], row["revised"])
+        if known.get(key) != state:
+            if row["status"] in ALERT_STATUSES:
+                events.append(row)
+            known[key] = state
+    return events
+
+
+# =====================================================================
+#  Envio de DENM (usa os módulos do colega: protocol.py e train_sim.py)
+# =====================================================================
+
+class DenmSender:
+    def __init__(self, args):
+        from photo_to_mobilink import encode_message
+        from train_sim import build_denm_events, load_scenario, transmit, DEFAULT_SCENARIO
+        self.encode, self.build, self.transmit = encode_message, build_denm_events, transmit
+        self.scenario = load_scenario(args.scenario or DEFAULT_SCENARIO)
+        config = self.scenario["controller"]
+        self.host = args.host or config["listen_host"]
+        self.port = config["listen_port"] if args.controller_port is None else args.controller_port
+        self.trip_train = norm(args.trip_train)
+
+    def maybe_send(self, row, view):
+        """O controlador precisa de uma hora de CHEGADA: só envia no quadro de chegadas."""
+        if view != "arrivals" or row["status"] != "revised_time" or not row["revised"]:
+            return None
+        if norm(row["train"]) != self.trip_train:
+            return None
+        observed = datetime.now().astimezone()
+        hour, minute = map(int, row["revised"].split(":"))
+        eta = observed.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if eta < observed - timedelta(hours=12):
+            eta += timedelta(days=1)
+        self.scenario["train"]["updates"] = [{"timestamp": observed.isoformat(), "eta": eta.isoformat()}]
+        events = self.build(self.scenario)
+        if not events:
+            return "sem atraso positivo — nada enviado"
+        self.transmit(events, "tcp", self.host, self.port, 0)
+        return self.encode(events[0]).decode().rstrip()
+
+
+# =====================================================================
+#  Stream ao vivo + página de estado
+# =====================================================================
+
+PAGE = """<!DOCTYPE html>
+<html lang="pt"><head><meta charset="utf-8"><title>Raspberry Pi – Painel</title>
+<style>
+ body{background:#111;color:#eee;font-family:sans-serif;margin:20px}
+ .wrap{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}
+ .cam{position:relative;flex:1 1 640px;min-width:0;align-self:flex-start;line-height:0}
+ .cam img{width:100%;outline:2px solid #444;border-radius:8px;display:block}
+ .small{font-size:13px;color:#bbb}
+ .cam svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+ .side{flex:1 1 380px;min-width:0;font-size:14px}
+ table{border-collapse:collapse;width:100%}td,th{padding:4px 6px;border-bottom:1px solid #333;text-align:left}
+ .cancelled{color:#ff7b7b}.revised_time{color:#ffcf5c}
+ button{padding:8px 12px;border-radius:5px;border:1px solid #555;background:#222;color:#eee;cursor:pointer}
+ .hint{color:#ffd500}
+ pre{background:#1b1b1b;padding:8px;white-space:pre-wrap;max-height:180px;overflow:auto}
+</style></head><body>
+<h2>Raspberry Pi – leitura do painel</h2>
+<div class="wrap">
+ <div class="cam">
+  <img id="cam" src="stream.mjpg">
+  <svg id="ov" viewBox="0 0 1920 1080" preserveAspectRatio="none"></svg>
+ </div>
+ <div class="side">
+  <button id="set">Definir cantos à mão</button> <button id="clear">Voltar ao automático</button>
+  <p id="mode" class="small"></p>
+  <p id="hint" class="hint"></p>
+  <p id="info"></p>
+  <table><thead><tr><th>Hora</th><th>Destino/Origem</th><th>LN</th><th>Comboio</th><th>Estado</th><th>Votos</th></tr></thead>
+  <tbody id="rows"></tbody></table>
+  <h4>Últimos eventos</h4><pre id="events"></pre>
+ </div>
+</div>
+<script>
+const img=document.getElementById('cam'),ov=document.getElementById('ov');
+let picking=null, corners=[];
+const NAMES=['superior esquerdo','superior direito','inferior direito','inferior esquerdo'];
+function drawCorners(){ov.innerHTML=corners.length?`<polygon points="${corners.map(p=>p.join(',')).join(' ')}" fill="#ffd50022" stroke="#ffd500" stroke-width="4"/>`+corners.map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="10" fill="#ffd500"/>`).join(''):'';}
+document.getElementById('set').onclick=()=>{picking=[];document.getElementById('hint').textContent='Clica no canto '+NAMES[0]+' do ecrã';};
+document.getElementById('clear').onclick=async()=>{picking=null;document.getElementById('hint').textContent='';await fetch('corners',{method:'POST',body:'[]'});};
+img.onclick=async e=>{
+ if(!picking)return;
+ const r=img.getBoundingClientRect();
+ picking.push([Math.round((e.clientX-r.left)*1920/r.width),Math.round((e.clientY-r.top)*1080/r.height)]);
+ corners=picking;drawCorners();
+ if(picking.length<4){document.getElementById('hint').textContent='Clica no canto '+NAMES[picking.length];return;}
+ await fetch('corners',{method:'POST',body:JSON.stringify(picking)});
+ picking=null;document.getElementById('hint').textContent='Cantos guardados.';
+};
+const pct=v=>v==null?'—':(100*v).toFixed(0)+'%';
+async function poll(){
+ try{
+  const s=await (await fetch('status.json')).json();
+  if(!picking){corners=s.corners||[];drawCorners();}
+  const M={auto:'🟢 Cantos: automático (ecrã detetado nesta foto)',manual:'✋ Cantos: manuais',guardados:'🟠 Ecrã não detetado: a usar os cantos guardados',nenhum:'🔴 Ecrã não detetado e sem cantos guardados'};
+  document.getElementById('mode').textContent=M[s.corners_mode]||'';
+  const a=s.accuracy||{};
+  document.getElementById('info').innerHTML=
+   `Última foto: <b>${s.captured_at||'—'}</b> · OCR: ${s.ocr_seconds??'—'} s · Quadro: <b>${s.view||'—'}</b><br>`+
+   `Acerto (1 foto): <b>${pct(a.frame)}</b> · Acerto (votação): <b>${pct(a.consensus)}</b> · Média (1 foto): ${pct(a.frame_avg)} · Média (votação): ${pct(a.consensus_avg)}`+
+   (s.error?`<br><span class="cancelled">Erro: ${s.error}</span>`:'');
+  document.getElementById('rows').innerHTML=(s.consensus||[]).map(r=>
+   `<tr class="${r.status}"><td>${r.scheduled}</td><td>${r.destination}</td><td>${r.platform}</td><td>${r.train}</td><td>${r.status}${r.revised?' '+r.revised:''}</td><td>${r.votes}</td></tr>`).join('');
+  document.getElementById('events').textContent=(s.events||[]).map(e=>JSON.stringify(e)).join('\\n');
+ }catch(e){}
+}
+setInterval(poll,2000);poll();
+</script></body></html>"""
+
+
+class StreamingOutput(io.BufferedIOBase):
+    def __init__(self):
+        self.frame = None
+        self.condition = Condition()
+
+    def write(self, buf):
+        with self.condition:
+            self.frame = buf
+            self.condition.notify_all()
+
+
+class App:
+    """Estado partilhado entre o ciclo de captura e o servidor web."""
+
+    def __init__(self, args):
+        self.args = args
+        self.lock = threading.Lock()
+        self.corners_file = Path(args.corners)
+        self.saved = self.load_corners()           # cantos manuais (cantos.json)
+        self.manual = bool(args.manual_corners and self.saved)
+        self.corners = self.saved                  # cantos usados na última foto
+        self.auto_ok = False
+        self.status = {"events": []}
+        self.board_json = None
+
+    def load_corners(self):
+        try:
+            corners = json.loads(self.corners_file.read_text())
+            return corners if len(corners) == 4 else None
+        except (OSError, ValueError):
+            return None
+
+    def set_corners(self, corners):
+        """Cantos clicados na página → modo manual. Lista vazia → volta ao automático."""
+        with self.lock:
+            self.saved = corners if len(corners) == 4 else None
+            self.manual = self.saved is not None
+            self.corners = self.saved or self.corners
+            self.corners_file.write_text(json.dumps(self.saved or []))
+
+    def snapshot_mode(self):
+        """Modo dos cantos (chamar com o lock já adquirido)."""
+        return "manual" if self.manual else ("auto" if self.auto_ok else
+                                             ("guardados" if self.saved else "nenhum"))
+
+    def snapshot(self):
+        with self.lock:
+            mode = "manual" if self.manual else ("auto" if self.auto_ok else
+                                                 ("guardados" if self.saved else "nenhum"))
+            return {**self.status, "corners": self.corners or [], "corners_mode": mode}
+
+
+def make_handler(app, output):
+    class Handler(server.BaseHTTPRequestHandler):
+        def send_body(self, body, content_type):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                self.send_body(PAGE.encode(), "text/html; charset=utf-8")
+            elif self.path == "/painel.json":
+                with app.lock:
+                    data = app.board_json
+                if data is None:
+                    self.send_response(503)
+                    self.send_header("Retry-After", "10")
+                    self.end_headers()
+                    return
+                self.send_body(json.dumps(data, ensure_ascii=False).encode(),
+                               "application/json; charset=utf-8")
+            elif self.path == "/status.json":
+                self.send_body(json.dumps(app.snapshot(), ensure_ascii=False).encode(),
+                               "application/json; charset=utf-8")
+            elif self.path == "/stream.mjpg":
+                self.send_response(200)
+                self.send_header("Age", "0")
+                self.send_header("Cache-Control", "no-cache, private")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=FRAME")
+                self.end_headers()
+                try:
+                    while True:
+                        with output.condition:
+                            output.condition.wait()
+                            frame = output.frame
+                        self.wfile.write(b"--FRAME\r\n")
+                        self.send_header("Content-Type", "image/jpeg")
+                        self.send_header("Content-Length", str(len(frame)))
+                        self.end_headers()
+                        self.wfile.write(frame)
+                        self.wfile.write(b"\r\n")
+                except Exception as exc:
+                    logging.info("Cliente desligado %s: %s", self.client_address, exc)
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.path != "/corners":
+                return self.send_error(404)
+            length = int(self.headers.get("Content-Length", 0))
+            try:
+                corners = json.loads(self.rfile.read(length) or b"[]")
+                app.set_corners(corners)
+            except ValueError:
+                return self.send_error(400)
+            self.send_body(b"{}", "application/json")
+
+        def log_message(self, fmt, *args):
+            pass
+
+    return Handler
+
+
+class StreamingServer(socketserver.ThreadingMixIn, server.HTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+# =====================================================================
+#  Ciclo principal: captura → OCR → votação → eventos
+# =====================================================================
+
+def with_delay(row):
+    """Linha do painel para JSON, com o atraso em minutos calculado."""
+    out = {k: row.get(k) for k in ("scheduled", "destination", "platform", "train", "status", "revised")}
+    out["delay_minutes"] = None
+    if row.get("status") == "revised_time" and row.get("revised"):
+        h1, m1 = map(int, row["scheduled"].split(":"))
+        h2, m2 = map(int, row["revised"].split(":"))
+        out["delay_minutes"] = (h2 * 60 + m2 - h1 * 60 - m1) % 1440
+    if "votes" in row:
+        out["votes"] = row["votes"]
+    return out
+
+
+def board_json(stamp, ocr_seconds, view, board, rows, agreed, events, error, corners_mode, accuracy):
+    return {
+        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "photo_taken_at": stamp.astimezone().isoformat(timespec="seconds"),
+        "ocr_seconds": ocr_seconds,
+        "view": view,                                   # "departures" | "arrivals"
+        "heading": board.get("heading"),
+        "board_clock": board.get("clock"),
+        "corners_mode": corners_mode,                   # auto | manual | guardados | nenhum
+        "error": error,
+        "trains": [with_delay(r) for r in agreed],      # confirmados pela votação
+        "last_read": [with_delay(r) for r in rows],     # só a última foto (sem votação)
+        "new_events": events,                           # novidades desta foto (supressões, novas horas)
+        "accuracy": accuracy or None,                   # só com --truth
+    }
+
+
+def write_json(path, data):
+    """Escrita atómica: quem lê o ficheiro nunca o apanha a meio."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2))
+    os.replace(tmp, path)
+
+
+def fetch_truth(url):
+    try:
+        with urllib.request.urlopen(url, timeout=2) as resp:
+            return json.load(resp)
+    except Exception as exc:
+        logging.warning("Sem dados verdadeiros (%s): %s", url, exc)
+        return None
+
+
+def append_csv(path, row):
+    new = not path.exists()
+    with path.open("a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            writer.writeheader()
+        writer.writerow(row)
+
+
+def capture_loop(app, picam2, stop):
+    import photo_to_mobilink as ocr
+
+    args = app.args
+    shm = Path(args.buffer_dir)
+    shm.mkdir(parents=True, exist_ok=True)
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ring = deque(sorted(shm.glob("foto_*.jpg")))
+    history = deque(maxlen=args.votes_window)
+    known = {}
+    last_view = None
+    acc_sum = {"frame": 0.0, "consensus": 0.0, "n": 0, "n_cons": 0}
+    sender = DenmSender(args) if args.send else None
+    auto = AutoCorners()
+
+    next_shot = time.monotonic()
+    while not stop.is_set():
+        # Intervalo sem deriva; se o OCR demorar mais de 10 s, a próxima foto é logo a seguir.
+        wait = next_shot - time.monotonic()
+        if wait > 0 and stop.wait(wait):
+            break
+        next_shot = max(next_shot + args.interval, time.monotonic())
+
+        stamp = datetime.now()
+        truth = fetch_truth(args.truth) if args.truth else None   # o mais perto possível da foto
+        raw = picam2.capture_image("main")
+        detected = auto.update(raw)
+        with app.lock:
+            if app.manual:
+                corners = app.saved
+            elif detected:
+                corners, app.auto_ok = detected, True
+            else:                                   # não detetou: usa os guardados (se houver)
+                corners, app.auto_ok = app.saved, False
+            app.corners = corners
+        board_img = straighten(raw, corners)
+
+        path = shm / f"foto_{stamp:%Y%m%d_%H%M%S}.jpg"
+        board_img.save(path, quality=92)
+        ring.append(path)
+        while len(ring) > args.max_photos:
+            ring.popleft().unlink(missing_ok=True)
+
+        t0 = time.monotonic()
+        error = None
+        try:
+            board = ocr.read_board(path)
+            rows = ocr_rows(board)
+            view = board.get("view")
+        except Exception as exc:          # foto má (desfocada, reflexo, mão à frente…)
+            board, rows, view, error = {}, [], last_view, str(exc)
+        ocr_seconds = round(time.monotonic() - t0, 1)
+
+        if view != last_view:             # mudou de partidas ↔ chegadas: recomeça a votação
+            history.clear()
+            known.clear()
+            last_view = view
+        if rows:
+            history.append(rows)
+        agreed = consensus(history, args.min_votes)
+        events = detect_changes(agreed, known)
+
+        accuracy = {}
+        if truth:
+            real = truth_rows(truth)
+            frame_cmp, cons_cmp = compare(rows, real), compare(agreed, real)
+            acc_sum["frame"] += frame_cmp["accuracy"]
+            acc_sum["n"] += 1
+            # A votação só conta depois de ter a janela cheia (no arranque ainda não há votos)
+            if len(history) >= args.votes_window:
+                acc_sum["consensus"] += cons_cmp["accuracy"]
+                acc_sum["n_cons"] += 1
+            accuracy = {
+                "frame": frame_cmp["accuracy"], "consensus": cons_cmp["accuracy"],
+                "frame_avg": round(acc_sum["frame"] / acc_sum["n"], 3),
+                "consensus_avg": (round(acc_sum["consensus"] / acc_sum["n_cons"], 3)
+                                  if acc_sum["n_cons"] else None),
+            }
+            append_csv(out_dir / "acerto.csv", {
+                "timestamp": stamp.isoformat(timespec="seconds"),
+                "station": truth["station"], "view": truth["view"], "ocr_seconds": ocr_seconds,
+                **{f"foto_{k}": v for k, v in frame_cmp.items()},
+                **{f"votacao_{k}": v for k, v in cons_cmp.items()},
+            })
+
+        logged = []
+        for ev in events:
+            record = {"timestamp": stamp.isoformat(timespec="seconds"), "view": view, **ev}
+            if sender:
+                try:
+                    record["denm"] = sender.maybe_send(ev, view)
+                except Exception as exc:
+                    record["denm_error"] = str(exc)
+            with (out_dir / "eventos.jsonl").open("a") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            print("EVENTO:", json.dumps(record, ensure_ascii=False), flush=True)
+            logged.append(record)
+
+        print(f"[{stamp:%H:%M:%S}] {len(rows)} linhas lidas, {len(agreed)} confirmadas, "
+              f"OCR {ocr_seconds}s" + (f", acerto {accuracy['frame']:.0%}" if accuracy else "")
+              + (f" — erro: {error}" if error else ""), flush=True)
+
+        with app.lock:
+            app.status.update(
+                captured_at=stamp.strftime("%H:%M:%S"), ocr_seconds=ocr_seconds, view=view,
+                error=error, frame=rows, consensus=agreed, accuracy=accuracy,
+                events=(logged + app.status["events"])[:10],
+            )
+            corners_mode = app.snapshot_mode()
+
+        data = board_json(stamp, ocr_seconds, view, board, rows, agreed, logged, error,
+                          corners_mode, accuracy)
+        with app.lock:
+            app.board_json = data                      # servido em /painel.json (rede / Wi-Fi do Pi)
+        if args.json:
+            write_json(Path(args.json), data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--interval", type=float, default=10, help="segundos entre fotos (10)")
+    parser.add_argument("--port", type=int, default=8000, help="porta do stream (8000)")
+    parser.add_argument("--truth", help="URL de /api/current do painel, para medir o acerto")
+    parser.add_argument("--buffer-dir", default="/dev/shm/painel", help="fotos temporárias (RAM)")
+    parser.add_argument("--max-photos", type=int, default=5)
+    parser.add_argument("--out-dir", default="/home/pi/Documents/projeto",
+                        help="onde guardar eventos.jsonl e acerto.csv")
+    parser.add_argument("--corners", default=str(BASE / "cantos.json"),
+                        help="cantos manuais (recurso quando a deteção automática falha)")
+    parser.add_argument("--manual-corners", action="store_true",
+                        help="usar sempre os cantos guardados em vez da deteção automática")
+    parser.add_argument("--json", default="/dev/shm/painel.json",
+                        help="ficheiro JSON com o estado do painel, reescrito a cada foto "
+                             "(/dev/shm/painel.json); --json '' para desligar")
+    parser.add_argument("--votes-window", type=int, default=3, help="nº de fotos na votação (3)")
+    parser.add_argument("--min-votes", type=int, default=2, help="votos para aceitar (2)")
+    parser.add_argument("--ev", type=float, default=-1.0,
+                        help="compensação de exposição; negativo evita texto 'estourado' (-1)")
+    parser.add_argument("--lens", type=float, help="foco manual (Camera Module 3), em dioptrias, ex.: 2.0")
+    parser.add_argument("--send", action="store_true", help="enviar DENM ao controlador")
+    parser.add_argument("--trip-train", help='comboio do cenário, ex.: "SUBU 18413" (obrigatório com --send)')
+    parser.add_argument("--scenario", type=Path)
+    parser.add_argument("--host")
+    parser.add_argument("--controller-port", type=int, help="porta do controlador (padrão: cenário)")
+    args = parser.parse_args()
+    if args.send and not args.trip_train:
+        parser.error("--send precisa de --trip-train")
+    if args.send:
+        import photo_to_mobilink
+        if not photo_to_mobilink.MOBILINK:
+            parser.error("--send precisa do protocol.py e do train_sim.py na mesma pasta")
+
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+
+    from picamera2 import Picamera2
+    from picamera2.encoders import MJPEGEncoder
+    from picamera2.outputs import FileOutput
+
+    app = App(args)
+    output = StreamingOutput()
+
+    if not Picamera2.global_camera_info():
+        raise SystemExit(
+            "Nenhuma câmara detetada.\n"
+            "  1. Confirma com: rpicam-hello --list-cameras\n"
+            "  2. Desliga o Pi (sudo poweroff), tira a alimentação e volta a encaixar a fita\n"
+            "     no conector CAMERA (contactos virados para as HDMI).\n"
+            "  3. Em /boot/firmware/config.txt deve estar camera_auto_detect=1")
+
+    if args.truth:
+        if fetch_truth(args.truth) is None:
+            print(f"AVISO: não consegui ler {args.truth}\n"
+                  "  O --truth deve ter o IP do PC onde corre o server.py (não o do Pi).\n"
+                  "  Testa com: curl " + args.truth + "\n"
+                  "  A continuar sem medir o acerto até o painel responder.")
+        else:
+            print(f"Dados verdadeiros OK: {args.truth}")
+
+    try:
+        picam2 = Picamera2()
+    except RuntimeError as exc:
+        raise SystemExit(f"Não consegui abrir a câmara ({exc}).\n"
+                         "  Está outro programa a usá-la? Pára o live_cam.py / timelapse_teste.py:\n"
+                         "  pkill -f live_cam.py; pkill -f timelapse_teste.py")
+    picam2.configure(picam2.create_video_configuration(
+        main={"size": (1920, 1080)}, controls={"FrameRate": 15}))
+    picam2.start_recording(MJPEGEncoder(), FileOutput(output))
+    try:
+        picam2.set_controls({"ExposureValue": args.ev})
+        if args.lens is not None:
+            from libcamera import controls
+            picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": args.lens})
+    except Exception as exc:
+        logging.warning("Controlo da câmara não suportado: %s", exc)
+    time.sleep(2)   # deixa a exposição estabilizar
+
+    stop = threading.Event()
+    worker = threading.Thread(target=capture_loop, args=(app, picam2, stop), daemon=True)
+    worker.start()
+
+    web = StreamingServer(("", args.port), make_handler(app, output))
+    print(f"Stream e estado: http://<IP-do-pi>:{args.port}  ·  foto a cada {args.interval:g}s"
+          + (f"  ·  verdade: {args.truth}" if args.truth else "")
+          + ("\nCantos: automático (deteção do ecrã em cada foto)" if detect_panel and not app.manual
+             else "\nCantos: manuais (" + args.corners + ")"))
+    try:
+        web.serve_forever()
+    except KeyboardInterrupt:
+        print("\nA terminar...")
+    finally:
+        stop.set()
+        worker.join(timeout=30)
+        picam2.stop_recording()
+
+
+if __name__ == "__main__":
+    main()
