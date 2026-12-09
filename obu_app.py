@@ -49,6 +49,8 @@ class OBUNode:
     processed_requests: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     processed_controls: dict[str, tuple[str, dict[str, Any] | None]] = field(default_factory=dict)
     active_request_id: str | None = None
+    peer_endpoints: dict[str, tuple[str, int]] = field(default_factory=dict)
+    peer_registry: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.operator_decision not in ("approve", "reject", "silent"):
@@ -86,6 +88,33 @@ class OBUNode:
                         'processed_controls': {k: list(v) for k, v in self.processed_controls.items()}}
             self.state_store.record(kind, {'message': message}, state=snapshot)
 
+    def status_payload(self):
+        return {name: self.config[name] for name in
+                ("route_id", "trip_id", "direction_id", "stop_id", "stop_sequence",
+                 "next_stop_index", "service_status", "departure_time", "occupancy", "can_hold",
+                 "destination_arrival_time", "downstream_impact_passenger_seconds",
+                 "predicted_stop_arrival") if name in self.config}
+
+    def send_peer_status(self, peer_id):
+        """Send an actual TCP message to another OBU, not via a roadside unit."""
+        host, port = self.peer_endpoints[peer_id]
+        message = make_message("V2V_STATUS", self.config["obu_id"], self.status_payload(),
+                               peer_id, timestamp=self._now())
+        send_tcp(host, port, message)
+        return message
+
+    def process_peer_status(self, message):
+        peer = message["sender_id"]
+        if message["receiver_id"] != self.config["obu_id"] or peer not in self.peer_endpoints or peer == self.config["obu_id"]:
+            return "WRONG_ENDPOINT", None
+        timestamp = moment(message["timestamp"])
+        age = (moment(self._now()) - timestamp).total_seconds()
+        prior = self.peer_registry.get(peer)
+        if not 0 <= age <= 300 or (prior and timestamp <= moment(prior["timestamp"])):
+            return "STALE_PEER_STATUS", None
+        self.peer_registry[peer] = message
+        return "PEER_STATUS_RECEIVED", None
+
     def announce(self) -> None:
         """Announce on the selected RSU (TCP send is not receiver ACK)."""
         # Use the shared simulated day, not fixed message dates from demo_obu_sender.py.
@@ -100,12 +129,11 @@ class OBUNode:
         status = make_message(
             "BUS_STATUS", sender_id=self.config["obu_id"], receiver_id=self.rsu_id,
             timestamp=later.isoformat(),
-            payload={name: self.config[name] for name in
-                     ("route_id", "trip_id", "direction_id", "stop_id", "stop_sequence",
-                      "next_stop_index", "service_status", "departure_time", "occupancy", "can_hold")}
-                     | {name: self.config[name] for name in
-                        ("destination_arrival_time", "downstream_impact_passenger_seconds")
-                        if name in self.config},
+            payload=self.status_payload() | {"peer_observations": [
+                {"obu_id": peer, "message_id": msg["message_id"], "timestamp": msg["timestamp"]}
+                for peer, msg in sorted(self.peer_registry.items())
+                if 0 <= (moment(self._now()) - moment(msg["timestamp"])).total_seconds() <= 300
+            ]},
         )
         for message in (cam, status):
             self.sender(self.rsu_host, self.rsu_port, message)
@@ -137,6 +165,8 @@ class OBUNode:
         Duplicates return the earlier response and cannot extend the wait.
         """
         validate_message(request)
+        if request["type"] == "V2V_STATUS":
+            return self.process_peer_status(request)
         if request['type'] == 'HOLD_STATUS_QUERY':
             return self.process_status_query(request)
         if request["type"] in ("HOLD_UPDATE", "HOLD_CANCEL", "RELEASE"):

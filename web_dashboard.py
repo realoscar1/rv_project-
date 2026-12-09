@@ -29,6 +29,7 @@ from evaluation import run_evaluation
 from rail_bridge import RailBridge
 from camera_bridge import validate_observation
 from vehicle_tracking import snapshot as tracking_snapshot
+from cooperative import run_cooperative
 
 EVAL_DIR = Path(__file__).parent / 'results'
 EVAL_LOCK = threading.Lock()
@@ -351,6 +352,16 @@ class PanelTCP:
         self.last_dispatch = None
         self.last_message = None
         self.delivery_history = []
+        # OBU1 and OBU2 receive each other's state before V2I registration.
+        a,b = (self.lab.obus[k] for k in ("OBU_1","OBU_2"))
+        for source,target in ((a,b),(b,a)):
+            sid,tid=source.config["obu_id"],target.config["obu_id"]
+            source.peer_endpoints[tid]=("127.0.0.1",self.lab.obu_ports[tid])
+            target.peer_endpoints[sid]=("127.0.0.1",self.lab.obu_ports[sid])
+            message=source.send_peer_status(tid)
+            await_state(lambda: target.peer_registry.get(sid,{}).get("message_id")==message["message_id"],
+                        "V2V receipt")
+            self.lab.log("V2V_STATUS",sid,tid,"Direct TCP status received","success")
         for obu in self.lab.obus.values():
             obu.announce()
         await_state(lambda: len(self.lab.router.bus_registry) >= 2,
@@ -666,6 +677,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({'ok':False, 'error':'Invalid JSON'}, 400)
         if not isinstance(data, dict):
             return self.respond({'ok':False,'error':'Expected a JSON object'},400)
+        if route == '/api/cooperative':
+            try:
+                return self.respond({'ok':True, **run_cooperative(data)})
+            except (ValueError, OSError, RuntimeError) as exc:
+                return self.respond({'ok':False,'error':str(exc)},400)
         if route in ('/api/rail/delay','/api/rail/observation'):
             with RAIL_APPLY_LOCK:
                 try:

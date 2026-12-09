@@ -27,6 +27,7 @@ MESSAGE_TYPES = (
     "DENM",            # Simulated railway-delay event (not standardized railway DENM)
     "TRANSFER_EVENT",  # Controller -> selected RSUs
     "CAM",             # Simulated ETSI awareness information, usually OBU -> RSU
+    "V2V_STATUS",      # Direct peer-to-peer OBU status (application-level TCP)
     "BUS_STATUS",      # OBU -> RSU -> controller (application message)
     "HOLD_REQUEST",    # Controller -> RSU -> selected OBU (application message)
     "HOLD_RESPONSE",   # OBU -> RSU -> controller (application message)
@@ -114,6 +115,9 @@ REQUIRED_PAYLOAD_FIELDS: dict[str, dict[str, type]] = {
         "query_id": str, "request_id": str, "trip_id": str, "state": str,
     },
 }
+
+# Peer status has the same typed transport fields; no HOLD authority.
+REQUIRED_PAYLOAD_FIELDS["V2V_STATUS"] = dict(REQUIRED_PAYLOAD_FIELDS["BUS_STATUS"])
 
 
 class ProtocolError(ValueError):
@@ -204,7 +208,7 @@ def validate_message(message: dict[str, Any]) -> dict[str, Any]:
         if not 0 <= payload["heading_deg"] < 360 or payload["speed_mps"] < 0:
             raise ProtocolError("CAM heading/speed out of range")
 
-    if message_type == "BUS_STATUS":
+    if message_type in ("BUS_STATUS", "V2V_STATUS"):
         stops = payload["stop_sequence"]
         if not stops or not all(isinstance(stop, str) and stop.strip() for stop in stops):
             raise ProtocolError("'stop_sequence' must contain nonempty stop IDs")
@@ -220,6 +224,19 @@ def validate_message(message: dict[str, Any]) -> dict[str, Any]:
             penalty = payload["downstream_impact_passenger_seconds"]
             if type(penalty) is not int or penalty < 0:
                 raise ProtocolError("downstream_impact_passenger_seconds must be a nonnegative integer")
+        if "predicted_stop_arrival" in payload:
+            if _check_aware_datetime(payload["predicted_stop_arrival"], "predicted_stop_arrival") > _check_aware_datetime(payload["departure_time"], "departure_time"):
+                raise ProtocolError("Predicted stop arrival cannot follow planned departure")
+        if "peer_observations" in payload:
+            peers = payload["peer_observations"]
+            if message_type != "BUS_STATUS" or not isinstance(peers, list) or len(peers) > 16:
+                raise ProtocolError("Invalid peer observations")
+            for peer in peers:
+                if not isinstance(peer, dict) or not all(isinstance(peer.get(k), str) and peer[k] for k in ("obu_id", "message_id", "timestamp")):
+                    raise ProtocolError("Invalid peer observation")
+                if peer["obu_id"] == message["sender_id"]:
+                    raise ProtocolError("Self observation not allowed")
+                _check_aware_datetime(peer["timestamp"], "peer timestamp")
         if "destination_arrival_time" in payload:
             if _check_aware_datetime(payload["destination_arrival_time"], "destination_arrival_time") <= _check_aware_datetime(payload["departure_time"], "departure_time"):
                 raise ProtocolError("Destination arrival must follow bus departure")

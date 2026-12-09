@@ -34,6 +34,7 @@ class DecisionPolicy:
     max_status_age_seconds: int = 300
     minimum_response_seconds: int = 10
     destination_stop: str = DESTINATION_STOP
+    allow_unquantified_protection: bool = False
 
     def __post_init__(self) -> None:
         for key in ("transfer_seconds", "buffer_seconds", "max_hold_seconds",
@@ -106,6 +107,33 @@ def assess_connection(train: dict[str, Any], buses: list[dict[str, Any]],
     candidates = list(unique.values())
 
     base = [m for m in candidates if parse_time(m["payload"]["departure_time"]) >= readiness]
+    if not base and policy.allow_unquantified_protection:
+        # Explicit laboratory policy: if no no-hold service is known, compare
+        # only feasible holds by actual delay imposed, not invented savings.
+        feasible = []
+        for msg in candidates:
+            p = msg["payload"]
+            departure = parse_time(p["departure_time"])
+            hold = _seconds(readiness - departure)
+            if not (p["can_hold"] and 0 < hold <= policy.max_hold_seconds
+                    and (departure-decision_time).total_seconds() >= policy.minimum_response_seconds):
+                continue
+            arrival = parse_time(p["destination_arrival_time"]) + timedelta(seconds=hold)
+            cost = p["occupancy"] * hold + p.get("downstream_impact_passenger_seconds", 0)
+            feasible.append({"obu_id":msg["sender_id"], "trip_id":p["trip_id"],
+                             "stop_id":p["stop_id"], "via_rsu_id":msg.get("via_rsu_id"),
+                             "departure_time":p["departure_time"], "hold_until":ready_str,
+                             "hold_seconds":hold, "hold_arrival_destination":arrival.isoformat(),
+                             "net_passenger_seconds":None, "passenger_saving_seconds":None,
+                             "imposed_passenger_seconds":cost})
+        feasible.sort(key=lambda c:(c["hold_arrival_destination"],c["imposed_passenger_seconds"],c["hold_seconds"],c["obu_id"]))
+        if feasible:
+            return {"status":"HOLD_CANDIDATE","ready_at":ready_str,
+                    "baseline_obu":None,"selected":feasible[0],
+                    "eligible_obus":sorted(m["sender_id"] for m in candidates),
+                    "candidates_considered":len(feasible),
+                    "assumptions":"Explicit protection policy without a known no-hold alternative; benefit unquantified.",
+                    "selection_policy":"EARLIEST_DESTINATION_THEN_MINIMUM_PASSENGER_COST"}
     if not base:
         return {"status": "NO_KNOWN_NO_HOLD_ALTERNATIVE", "ready_at": ready_str,
                 "eligible_obus": sorted(m["sender_id"] for m in candidates),

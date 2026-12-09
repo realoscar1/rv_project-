@@ -50,3 +50,7 @@ RSUs are **software-only**, at blocks 3, 6 and 9 (provisional centre positions: 
 ## Camera and vehicle setup
 
 See [Camera and hardware guide](docs/CAMERA_HARDWARE.md). The default PC execution requires no hardware or OCR dependencies. The physical adapter never starts motors from the dashboard; its opt-in GPIO mode is for bounded, manually supervised tests only.
+
+## Cooperative V2V experiment
+
+Open the dashboard's V2V cooperative decision section. The main panel now exchanges OBU1/OBU2 peer status before registration through their RSUs. The independent cooperative experiment accepts synthetic train ETA, bus stop ETAs, normal dwell, occupancy, trip duration, transfer and bounded HOLD (up to 3 min), using real short-lived loopback TCP endpoints and the existing OBU/RSU/Controller state machines. A no-hold alternative is preferred unless a feasible hold improves passenger-seconds. If none is known, the explicit optional protection policy compares feasible candidates by destination arrival then imposed passenger-seconds, without claiming a quantified benefit. Default example: train +5, buses +2/+4, dwell +1, transfer +3, OBU2 needs 3 min hold; without normal dwell neither is feasible. This experiment does not alter main rail state or control hardware. Physical radio/UDP interoperability and measured bus stop ETAs remain pending.
