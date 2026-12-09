@@ -310,7 +310,7 @@ def read_board(photo, fast=True):
     for row, platform, train in zip(rows, platforms, trains):
         _, first_platform, _, first_pass = row.pop("_cells")
         row["platform"] = clean_platform(platform) or first_platform
-        train = re.sub(r"^[1I]C\\s*", "IC ", train, flags=re.I)
+        train = re.sub(r"^[1I]C\s*", "IC ", train, flags=re.I)
         train = next((t for t in map(clean_train, (train, first_pass)) if re.fullmatch(TRAIN, t)),
                      clean_train(train) or clean_train(first_pass))
         row["train"] = "" if train == "TRAIN" else train
