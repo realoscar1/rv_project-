@@ -27,7 +27,7 @@ The imported laboratory stack uses UDP multicast (original custom CA/DEN JSON fr
 
 `painel_cam.py` is the continuous capture and MJPEG application contributed by the team. Install Picamera2 using the Raspberry Pi OS packages, Pillow and Tesseract. Use `python3 painel_cam.py` for local preview, then configure the four corners manually via the web interface. Automatic corner detection is now included in `alinhar_camera.py`. Run it first; save the corners and stop it before running `painel_cam.py`. With an authenticated SSH tunnel, the preview is reachable on port 8000. Only use `--bind <private-lab-IP>` on a trusted isolated lab network.
 
-The module captures every 10 seconds by default, keeps five RAM photos, and requires at least two distinct frames agreeing on service identity, status and ETA, including the latest frame. `/painel.json` provides consensus results; `eventos.jsonl` records observations and confirmed deliveries. `--truth` is optional and expects the team's separate /api/current schema, not the existing MobiLink timetable endpoint.
+The module targets a capture every 5 seconds by default, keeps five RAM photos, and requires at least two distinct frames agreeing on service identity, status and ETA, including the latest frame. `/painel.json` provides consensus results; `eventos.jsonl` records observations and confirmed deliveries. `--truth` is optional and expects the team's separate /api/current schema, not the existing MobiLink timetable endpoint.
 
 Sending is opt-in. Before enabling it, visually confirm the printed train label and the corresponding local timetable ID. For a controlled replay of the current Dec 2 snapshot, use (substitute the actual dashboard port):
 
@@ -38,3 +38,7 @@ Use the label actually printed on the selected panel (SUBU is the type shown on 
 ## Camera setup from Raspberry Pi
 
 The latest board parser from the Pi preserves destination normalization, train number corrections and row recovery; arrival and departure headings must be explicit, and the origin must match the selected trip. The PP script is retained as a diagnostic only (photo/crop/snapshot/watch); its direct TCP send is disabled. Install Pillow and NumPy via Raspberry Pi OS packages or requirements-camera.txt as appropriate; install Tesseract and Picamera2 using OS packages. Use `python3 alinhar_camera.py` first, then `python3 painel_cam.py`. Both default to loopback; tunnel port 8000 via SSH. Do not run both at once. The existing original Pi folder is not modified by GitHub commits. Use a separate deployment directory and retain the original corners/configuration backup.
+
+## Fast OCR update
+
+The latest Pi contribution lowers the target capture interval from 10 to 5 seconds and batches platform and train cell OCR. The integrated version uses Tesseract TSV coordinates to associate words with the correct cell, retains LC platform values and falls back to individual calls if a batch is incomplete or fails. Compare `python3 photo_to_mobilink.py image.jpg --board` with `--board --slow`, or use `painel_cam.py --slow-ocr`. Actual OCR speed and accuracy must be benchmarked on the Raspberry Pi; five seconds is a target, not a guaranteed processing latency. Existing arrival/origin/consensus guards remain in effect.

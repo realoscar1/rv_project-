@@ -2,7 +2,7 @@
 
 Um só processo (a câmara só pode ser aberta por um processo de cada vez):
   * stream ao vivo em http://<pi>:8000 (com a última leitura e o acerto do OCR)
-  * foto a cada 10 s, guardada em RAM (/dev/shm) num buffer circular de 5 fotos
+  * foto a cada 5 s, guardada em RAM (/dev/shm) num buffer circular de 5 fotos
   * recorte + endireitamento do ecrã pelos 4 cantos (definidos clicando no stream)
   * OCR com photo_to_mobilink.read_board
   * votação: um comboio só é aceite quando 2 das 3 últimas fotos concordam
@@ -588,7 +588,7 @@ def capture_loop(app, picam2, stop):
         t0 = time.monotonic()
         error = None
         try:
-            board = ocr.read_board(path)
+            board = ocr.read_board(path, fast=not args.slow_ocr)
             rows = ocr_rows(board)
             view = board.get("view")
         except Exception as exc:          # foto má (desfocada, reflexo, mão à frente…)
@@ -677,7 +677,8 @@ def capture_loop(app, picam2, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--interval", type=float, default=10, help="segundos entre fotos (10)")
+    parser.add_argument("--interval", type=float, default=5, help="segundos entre fotos (5); OCR mais lento limita a cadência")
+    parser.add_argument("--slow-ocr", action="store_true", help="reler células individualmente")
     parser.add_argument("--port", type=int, default=8000, help="porta do stream (8000)")
     parser.add_argument("--bind", default="127.0.0.1", help="endereço do stream; por defeito só local")
     parser.add_argument("--truth", help="URL de /api/current do painel, para medir o acerto")

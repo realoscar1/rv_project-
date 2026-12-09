@@ -90,7 +90,51 @@ def clean_platform(text):
     return "LC" if text == "LC" else re.sub(r"\D", "", text)
 
 
-def read_board(photo):
+def read_column(image, boxes, read_box, *, fast=True, whitelist=None):
+    """Batch OCR with spatial row matching; fall back if any cell is ambiguous."""
+    if not boxes:
+        return []
+    if not fast:
+        return [read_box(*box) for box in boxes]
+    from PIL import Image, ImageOps
+    crops = [ImageOps.expand(ImageOps.autocontrast(image.crop(box)), border=15, fill=255)
+             for box in boxes]
+    gap = 30
+    sheet = Image.new("L", (max(c.width for c in crops),
+                            sum(c.height + gap for c in crops)), 255)
+    bounds = []
+    top = 0
+    for crop in crops:
+        sheet.paste(crop, (0, top))
+        bounds.append((top, top + crop.height))
+        top += crop.height + gap
+    data = io.BytesIO()
+    sheet.save(data, format="PNG")
+    config = ["-c", f"tessedit_char_whitelist={whitelist}"] if whitelist else []
+    try:
+        result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", "6", *config, "tsv"],
+                                input=data.getvalue(), capture_output=True, timeout=60)
+        if result.returncode:
+            raise ValueError("Batch OCR failed")
+        groups = [[] for _ in boxes]
+        for word in csv.DictReader(result.stdout.decode().splitlines(), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if word["level"] != "5" or not word["text"].strip():
+                continue
+            y0, height = int(word["top"]), int(word["height"])
+            center = y0 + height / 2
+            matches = [i for i, (lo, hi) in enumerate(bounds) if lo <= center < hi]
+            if len(matches) != 1:
+                raise ValueError("Word outside expected cell")
+            groups[matches[0]].append((int(word["left"]), word["text"].strip()))
+        if any(not group for group in groups):
+            raise ValueError("Missing cell in batch OCR")
+        return [" ".join(word for _, word in sorted(group)) for group in groups]
+    except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
+        return [read_box(*box) for box in boxes]
+
+
+def read_board(photo, fast=True):
+    """Fast mode batches platform/train cells; fast=False uses individual OCR calls."""
     from PIL import Image, ImageOps
 
     def recognize(image, mode, output=None):
@@ -191,8 +235,9 @@ def read_board(photo):
         idx = min(digits, key=lambda i: abs((words[i][0]+words[i][2])/2-platform_center))
         x,y,r,b,_ = words[idx]
         # Text under LN is large and yellow. A tight second pass resolves narrow digits.
-        platform = read_box(x-5,y-4,r+5,b+4)
-        platform = clean_platform(platform) or clean_platform(words[idx][4])
+        platform_box = (x-5,y-4,r+5,b+4)
+        first_platform = clean_platform(words[idx][4])
+        platform = None
         train_words = words[idx+1:]
         if not train_words:
             metadata.setdefault("skipped_rows", []).append(line)
@@ -203,14 +248,10 @@ def read_board(photo):
         # The service and number can be joined by OCR or detected as two words.
         count = 2 if len(train_words)>1 and re.fullmatch(r"\d{3,6}",train_words[1][4]) else 1
         group = train_words[:count]
-        train = read_box(group[0][0]-4,min(w[1] for w in group)-5,
-                         group[-1][2]+4,max(w[3] for w in group)+5)
-        train = re.sub(r"^[1I]C\s*", "IC ", train, flags=re.I)
+        train_box = (group[0][0]-4,min(w[1] for w in group)-5,
+                     group[-1][2]+4,max(w[3] for w in group)+5)
         first_pass = " ".join(w[4] for w in group)
-        train = next((t for t in map(clean_train, (train, first_pass)) if re.fullmatch(TRAIN, t)),
-                     clean_train(train) or clean_train(first_pass))
-        if train == "TRAIN":                     # unreadable cell read at the heading column
-            train = ""
+        train = None
         destination = " ".join(w[4] for w in words[:idx])[start.end():]
         destination = re.sub(r"\s+[|0-9]$", "", destination).strip(" |")
         destination = canonical_destination(destination)
@@ -259,9 +300,20 @@ def read_board(photo):
             elif metadata.get("view") == "departures":
                 row["revised_departure"] = revised.group()
             row["delay_minutes"] = (minutes(revised.group()) - minutes(row["scheduled"])) % 1440
+        row["_cells"] = (platform_box, first_platform, train_box, first_pass)
         rows.append(row)
     if not rows or metadata.get("view") not in ("arrivals", "departures"):
         raise ValueError("Could not read an unambiguous board heading and rows.")
+    platforms = read_column(image, [r["_cells"][0] for r in rows], read_box,
+                            fast=fast, whitelist="0123456789LC")
+    trains = read_column(image, [r["_cells"][2] for r in rows], read_box, fast=fast)
+    for row, platform, train in zip(rows, platforms, trains):
+        _, first_platform, _, first_pass = row.pop("_cells")
+        row["platform"] = clean_platform(platform) or first_platform
+        train = re.sub(r"^[1I]C\\s*", "IC ", train, flags=re.I)
+        train = next((t for t in map(clean_train, (train, first_pass)) if re.fullmatch(TRAIN, t)),
+                     clean_train(train) or clean_train(first_pass))
+        row["train"] = "" if train == "TRAIN" else train
     return {**metadata, metadata["view"]: rows}
 
 
@@ -290,6 +342,7 @@ def main():
     parser.add_argument("--host", help="Controller address (default: scenario listen_host)")
     parser.add_argument("--port", type=int, help="Controller port (default: scenario listen_port)")
     parser.add_argument("--board", action="store_true", help="Read the complete departures board as JSON")
+    parser.add_argument("--slow", action="store_true", help="Use individual OCR calls for diagnostic comparison")
     args = parser.parse_args()
     if args.send:
         parser.error("Use camera_bridge.py or painel_cam.py to publish through the shared dashboard.")
@@ -297,7 +350,7 @@ def main():
         if args.board:
             if args.send:
                 parser.error("The controller needs an arrival ETA. Board mode reports departures.")
-            print(json.dumps(read_board(args.photo), ensure_ascii=False, indent=2))
+            print(json.dumps(read_board(args.photo, fast=not args.slow), ensure_ascii=False, indent=2))
             return 0
         if not MOBILINK:
             parser.error("ETA mode needs protocol.py and train_sim.py next to this script. "
