@@ -14,9 +14,17 @@ from train_sim import DEFAULT_SCENARIO, build_denm_events, load_scenario, parse_
 
 # Add named regular expressions to extract additional details from each row.
 EXTRA_FIELDS = {}  # Example: {"boarding": r"(?i)embarque"}
-STATUS_RULES = {"Suprimido": "cancelled", "Nova hora": "revised_time"}
+STATUS_RULES = {"Suprimido": "cancelled", "Nova hora": "revised_time", "Horário CP": "scheduled", "Horario CP": "scheduled"}
 DESTINATIONS = {"ALCANTARA-TERRA": "ALCÂNTARA-TERRA", "LISBOA-APOLONIA": "LISBOA-APOLÓNIA"}
 TIME = r"(?:[01]\d|2[0-3]):[0-5]\d"
+
+
+def board_view(text):
+    """Recognize only explicit arrival/departure headings, never infer from a row."""
+    words = set(re.findall(r"[A-Z]+", text.upper()))
+    arrivals = bool(words & {"CHEGADAS", "ARRIVALS"})
+    departures = bool(words & {"PARTIDAS", "DEPARTURES"})
+    return "arrivals" if arrivals and not departures else "departures" if departures and not arrivals else None
 
 
 def read_board(photo):
@@ -56,17 +64,21 @@ def read_board(photo):
     notices = 0
     for words in lines.values():
         line = " ".join(w[4] for w in words)
-        if "DEPARTURES" in line.upper():
-            title = re.search(r"PARTIDAS.*?DEPARTURES", line, re.I)
+        view = board_view(line)
+        if view:
+            if metadata.get("view") not in (None, view):
+                raise ValueError("Mixed arrivals and departures headings")
+            metadata["view"] = view
+            title = re.search(r"(?:PARTIDAS.*?DEPARTURES|CHEGADAS.*?ARRIVALS)", line, re.I)
             metadata["heading"] = title.group() if title else line
             x,y,r,b,token = words[-1]
-            if token.upper() != "DEPARTURES":
+            if token.upper() not in ("DEPARTURES", "ARRIVALS", "PARTIDAS", "CHEGADAS"):
                 clock = read_box(x-3,y-3,r+3,b+3,True)
                 match = re.search(r"([01]\d|2[0-3])\D+([0-5]\d)", clock)
                 metadata["clock"] = ":".join(match.groups()) if match else clock
             continue
-        if "DESTINO" in line.upper() and "COMBOIO" in line.upper():
-            ln = next((w for w in words if w[4].upper() == "LN"), None)
+        if ("DESTINO" in line.upper() or "ORIGEM" in line.upper()) and "COMBOIO" in line.upper():
+            ln = next((w for w in words if w[4].upper().strip(".:") in ("LN", "LINHA")), None)
             if ln:
                 platform_center = (ln[0]+ln[2])/2
             continue
@@ -78,7 +90,7 @@ def read_board(photo):
                 notices += 1
                 metadata[f"notice_line_{notices}"] = line.strip(" |")
             continue
-        digits = [i for i,w in enumerate(words) if re.fullmatch(r"\W*\d{1,2}[\W_]*", w[4])]
+        digits = [i for i,w in enumerate(words) if re.fullmatch(r"\W*\d{1,2}[\W_]*|LC", w[4], re.I)]
         if not digits:
             raise ValueError(f"Unable to locate the platform in row: {line}")
         idx = min(digits, key=lambda i: abs((words[i][0]+words[i][2])/2-platform_center))
@@ -110,6 +122,7 @@ def read_board(photo):
         observations = row["observations"]
         row["status"] = next((status for phrase, status in STATUS_RULES.items()
                               if phrase.casefold() in observations.casefold()), "unknown")
+        row["revised_time"] = None
         row["revised_departure"] = None
         row["delay_minutes"] = None
         time_pattern = r"(?:[01]\d|2[0-3]):[0-5]\d"
@@ -118,12 +131,16 @@ def read_board(photo):
             def minutes(value):
                 hours, mins = map(int, value.split(":"))
                 return hours * 60 + mins
-            row["revised_departure"] = revised.group()
+            row["revised_time"] = revised.group()
+            if metadata.get("view") == "arrivals":
+                row["revised_arrival"] = revised.group()
+            elif metadata.get("view") == "departures":
+                row["revised_departure"] = revised.group()
             row["delay_minutes"] = (minutes(revised.group()) - minutes(row["scheduled"])) % 1440
         rows.append(row)
-    if not rows:
-        raise ValueError("Could not read the departure rows and column headings.")
-    return {**metadata, "departures": rows}
+    if not rows or metadata.get("view") not in ("arrivals", "departures"):
+        raise ValueError("Could not read an unambiguous arrivals/departures board and its rows.")
+    return {**metadata, metadata["view"]: rows}
 
 
 def read_eta(photo):
@@ -150,12 +167,12 @@ def main():
     parser.add_argument("--send", action="store_true", help="Confirm interactively and send via TCP")
     parser.add_argument("--host", help="Controller address (default: scenario listen_host)")
     parser.add_argument("--port", type=int, help="Controller port (default: scenario listen_port)")
-    parser.add_argument("--board", action="store_true", help="Read the complete departures board as JSON")
+    parser.add_argument("--board", action="store_true", help="Read the complete arrivals or departures board as JSON")
     args = parser.parse_args()
     try:
         if args.board:
             if args.send:
-                parser.error("The controller needs an arrival ETA. Board mode reports departures.")
+                parser.error("Board mode is read-only. Use painel_cam.py or camera_bridge.py to submit validated arrivals.")
             print(json.dumps(read_board(args.photo), ensure_ascii=False, indent=2))
             return 0
         if not args.observed_at:

@@ -5,7 +5,7 @@ Install Pillow from requirements-camera.txt plus the operating-system Tesseract 
 
     python camera_capture.py --output captures/board.jpg
 
-Crop the ARRIVAL ETA cell for a known service, either manually or with --crop LEFT TOP RIGHT BOTTOM. The supplied photo_to_mobilink.py can read complete DEPARTURES boards for inspection, but those observations must never be treated as arrivals. Use the camera bridge on a cropped arrival cell:
+Crop the ARRIVAL ETA cell for a known service, either manually or with --crop LEFT TOP RIGHT BOTTOM. The supplied photo_to_mobilink.py now distinguishes explicit ARRIVALS and DEPARTURES headings; departures must never be treated as arrivals. Use the camera bridge on a cropped arrival cell:
 
     python camera_bridge.py captures/eta.jpg --url http://127.0.0.1:8080 --train-id CP_BOARD_20261202_CS_CAS_0845 --observed-at 2026-12-02T08:48:00+00:00
 
@@ -22,3 +22,15 @@ The dashboard binds to loopback. On the Raspberry Pi, transfer the photo to the 
 
 ## C-ITS network
 The imported laboratory stack uses UDP multicast (original custom CA/DEN JSON framing). MobiLink's tested network uses its own TCP JSON application protocol. The imported source is kept separately for comparison and further integration. No ETSI radio transmission or multicast interoperability has been demonstrated. The RSUs are all software-only.
+
+## Continuous camera (Raspberry Pi)
+
+`painel_cam.py` is the continuous capture and MJPEG application contributed by the team. Install Picamera2 using the Raspberry Pi OS packages, Pillow and Tesseract. Use `python3 painel_cam.py` for local preview, then configure the four corners manually via the web interface. Automatic corner detection is optional and requires the separate `alinhar_camera.py` module, which has not been supplied. With an authenticated SSH tunnel, the preview is reachable on port 8000. Only use `--bind <private-lab-IP>` on a trusted isolated lab network.
+
+The module captures every 10 seconds by default, keeps five RAM photos, and requires at least two distinct frames agreeing on service identity, status and ETA, including the latest frame. `/painel.json` provides consensus results; `eventos.jsonl` records observations and confirmed deliveries. `--truth` is optional and expects the team's separate /api/current schema, not the existing MobiLink timetable endpoint.
+
+Sending is opt-in. Before enabling it, visually confirm the printed train label and the corresponding local timetable ID. For a controlled replay of the current Dec 2 snapshot, use (substitute the actual dashboard port):
+
+    python3 painel_cam.py --send --dashboard-url http://127.0.0.1:8080 --train-id CP_BOARD_20261202_CS_CAS_0845 --trip-train SUBU --replay-observed-at 2026-12-02T08:48:00+00:00
+
+Use the label actually printed on the selected panel (SUBU is the type shown on the integrated V6; the local timetable ID is not a verified CP train number). Scheduled HH:MM and the chosen trip must match. Replay is a laboratory input, not a live timestamp. Without replay, the observation date must match the imported snapshot. Only validated revised arrivals are published via the same HTTP route used by the dashboard; no direct TCP bypass. An explicitly confirmed normal status can clear a delay previously sent by this camera session; cancellations are logged, not treated as an ETA. No physical motor starts from the camera. Real Pi stream, real images, and optional alignment module still require laboratory validation.

@@ -33,7 +33,7 @@ class RailBridge:
                 if t['train_id'] in self.observations:
                     t.update(self.observations[t['train_id']])
             d['data_quality']['delays']='CONTROLLED_LAB_INPUT_NOT_REALTIME' if any(
-                x.get('observation_source')=='OCR_ARRIVAL_CELL_CONFIRMED_LAB'
+                x.get('observation_source') in ('OCR_ARRIVAL_CELL_CONFIRMED_LAB', 'OCR_BOARD_CONSENSUS_LAB')
                 for x in self.observations.values()) else 'CONTROLLED_SYNTHETIC_ONLY'
             return d
 

@@ -15,14 +15,21 @@ from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 OCR_SOURCE = 'OCR_ARRIVAL_CELL_CONFIRMED_LAB'
+BOARD_SOURCE = 'OCR_BOARD_CONSENSUS_LAB'
 ARRIVAL_TIME = re.compile(r'(?:[01]\d|2[0-3]):[0-5]\d')
 
 
 def validate_observation(dataset, data):
     if not isinstance(data, dict):
         raise ValueError('Observation must be a JSON object')
-    if data.get('kind') != 'arrival_eta_cell' or data.get('confirmed') is not True:
-        raise ValueError('Only a confirmed arrival ETA cell is accepted')
+    kind = data.get('kind')
+    if kind not in ('arrival_eta_cell', 'arrival_board_consensus') or data.get('confirmed') is not True:
+        raise ValueError('Only confirmed arrival ETA cells or arrival board consensus are accepted')
+    if kind == 'arrival_board_consensus':
+        if (data.get('view') != 'arrivals' or type(data.get('state_votes')) is not int
+                or data['state_votes'] < 2 or not isinstance(data.get('train_label'), str)
+                or not data['train_label'].strip()):
+            raise ValueError('Arrival board consensus requires an explicit train label and at least two agreeing frames')
     if data.get('station_id') != dataset['station_id']:
         raise ValueError('Observation station must match the laboratory timetable')
     train_id = data.get('train_id')
@@ -39,6 +46,8 @@ def validate_observation(dataset, data):
         raise ValueError('Observation requires an ISO 8601 timestamp with timezone') from exc
     if observed.tzinfo is None or scheduled.tzinfo is None:
         raise ValueError('Timezone offset required')
+    if kind == 'arrival_board_consensus' and data.get('scheduled_hhmm') != scheduled.strftime('%H:%M'):
+        raise ValueError('OCR scheduled time does not match the selected timetable trip')
     local_observed = observed.astimezone(scheduled.tzinfo)
     if local_observed.date().isoformat() != dataset['service_date']:
         raise ValueError('Observation date does not match the timetable snapshot')
@@ -53,7 +62,8 @@ def validate_observation(dataset, data):
     if local_observed < scheduled - timedelta(hours=2):
         raise ValueError('Observation is too early for this controlled demonstration')
     return {'train_id': train_id, 'delay_minutes': int(delay),
-            'observation_source': OCR_SOURCE, 'observed_at': observed.isoformat(),
+            'observation_source': BOARD_SOURCE if kind == 'arrival_board_consensus' else OCR_SOURCE,
+            'observed_at': observed.isoformat(),
             'eta': eta.isoformat()}
 
 

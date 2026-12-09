@@ -8,18 +8,19 @@ Um só processo (a câmara só pode ser aberta por um processo de cada vez):
   * votação: um comboio só é aceite quando 2 das 3 últimas fotos concordam
   * eventos (supressões, novas horas) só quando algo muda → eventos.jsonl
   * opcional: comparação com os dados verdadeiros do painel (/api/current) → acerto.csv
-  * opcional: envio de DENM para o controlador quando muda a hora de chegada do comboio configurado
+  * opcional: publicação de chegada validada no dashboard, que gera DENM em TCP
 
 Exemplos:
   python3 painel_cam.py
   python3 painel_cam.py --truth http://192.168.1.50:8000/api/current
-  python3 painel_cam.py --truth http://192.168.1.50:8000/api/current --send --trip-train "SUBU 18413"
+  python3 painel_cam.py --help  # envio requer mapeamento explícito e URL do dashboard
 """
 import argparse
 import csv
 import io
 import json
 import logging
+import math
 import os
 import re
 import socketserver
@@ -59,6 +60,8 @@ def straighten(image, corners, width=1920):
     dist = lambda ax, ay, bx, by: ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
     w = (dist(tlx, tly, trx, try_) + dist(blx, bly, brx, bry)) / 2
     h = (dist(tlx, tly, blx, bly) + dist(trx, try_, brx, bry)) / 2
+    if not math.isfinite(w) or not math.isfinite(h) or w < 1 or h < 1:
+        raise ValueError("Invalid panel corners")
     size = (width, max(1, round(width * h / w)))
     # QUAD: canto superior esquerdo, inferior esquerdo, inferior direito, superior direito
     return image.transform(size, Image.Transform.QUAD,
@@ -99,14 +102,17 @@ def norm(value):
 
 def ocr_rows(board):
     """Converte a saída de read_board numa lista uniforme de comboios."""
-    rows = board.get("departures") or board.get("arrivals") or []
+    view = board.get("view")
+    if view not in ("arrivals", "departures"):
+        return []
+    rows = board.get(view) or []
     return [{
         "scheduled": r["scheduled"],
         "destination": r["destination"],
-        "platform": re.sub(r"\D", "", r["platform"] or ""),
+        "platform": str(r.get("platform") or "").strip().upper(),
         "train": re.sub(r"\s+", " ", r["train"] or "").strip().upper(),
         "status": r["status"],
-        "revised": r.get("revised_departure"),
+        "revised": r.get("revised_time") or r.get("revised_arrival") or r.get("revised_departure"),
     } for r in rows]
 
 
@@ -136,41 +142,49 @@ def compare(read, truth):
 
 
 def consensus(history, min_votes=2):
-    """Votação campo a campo.
+    """Vote by scheduled time AND train identity, at most once per photo.
 
-    A hora programada identifica o comboio. Um comboio é aceite quando aparece em
-    pelo menos min_votes fotos; cada campo fica com o valor mais votado (valores
-    vazios não votam). Assim um número mal lido numa foto não estraga a linha toda.
+    The latest photo must agree with the winning status/ETA. A bad photo
+    counts as an empty frame, and cannot trigger a new transfer event.
     """
     seen = defaultdict(list)
-    for frame in history:
+    latest = {}
+    for frame_index, frame in enumerate(history):
+        groups = defaultdict(list)
         for row in frame:
-            seen[row["scheduled"]].append(row)
+            scheduled = row.get("scheduled", "")
+            train = norm(row.get("train"))
+            if not isinstance(scheduled, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", scheduled) or not train:
+                continue
+            groups[(scheduled, train)].append(row)
+        for key, candidates in groups.items():
+            if len(candidates) != 1:
+                continue  # ambiguous duplicate rows do not vote
+            row = candidates[0]
+            seen[key].append(row)
+            if frame_index == len(history) - 1:
+                latest[key] = row
     accepted = []
-    for scheduled, rows in seen.items():
-        if len(rows) < min_votes:
+    for key, rows in seen.items():
+        if len(rows) < min_votes or key not in latest:
             continue
-        merged = {"scheduled": scheduled, "votes": len(rows)}
-        for f in FIELDS[1:]:
-            values = [r[f] for r in rows if r[f]]
-            if f == "train":   # leituras com formato válido ("SUBU 16588") ganham às outras
-                values = [v for v in values if re.fullmatch(TRAIN, v)] or values
-            counter = Counter(values)
-            merged[f] = counter.most_common(1)[0][0] if counter else (None if f == "revised" else "")
-        # "revised" só faz sentido quando o estado vencedor é nova hora
-        if merged["status"] != "revised_time":
-            merged["revised"] = None
+        def state(row):
+            return (row.get("status"), row.get("revised") if row.get("status") == "revised_time" else None)
+        counts = Counter(state(row) for row in rows)
+        (status, revised), votes = counts.most_common(1)[0]
+        if votes < min_votes or state(latest[key]) != (status, revised):
+            continue
+        merged = dict(latest[key], votes=len(rows), state_votes=votes,
+                      status=status, revised=revised)
         accepted.append(merged)
-    now = datetime.now()
-    rel = lambda hhmm: (int(hhmm[:2]) * 60 + int(hhmm[3:]) - now.hour * 60 - now.minute + 720) % 1440
-    return sorted(accepted, key=lambda r: rel(r["scheduled"]))
+    return sorted(accepted, key=lambda row: (row["scheduled"], norm(row["train"])))
 
 
 def detect_changes(rows, known):
-    """Devolve só as novidades (supressão nova, nova hora nova/alterada)."""
+    """Log newly observed revised times or cancellations, without duplicate events."""
     events = []
     for row in rows:
-        key = row["scheduled"]   # único em cada quadro; o nº do comboio pode ser mal lido
+        key = (row["scheduled"], norm(row["train"]))
         state = (row["status"], row["revised"])
         if known.get(key) != state:
             if row["status"] in ALERT_STATUSES:
@@ -184,33 +198,54 @@ def detect_changes(rows, known):
 # =====================================================================
 
 class DenmSender:
-    def __init__(self, args):
-        from photo_to_mobilink import encode_message
-        from train_sim import build_denm_events, load_scenario, transmit, DEFAULT_SCENARIO
-        self.encode, self.build, self.transmit = encode_message, build_denm_events, transmit
-        self.scenario = load_scenario(args.scenario or DEFAULT_SCENARIO)
-        config = self.scenario["controller"]
-        self.host = args.host or config["listen_host"]
-        self.port = config["listen_port"] if args.controller_port is None else args.controller_port
-        self.trip_train = norm(args.trip_train)
+    """Publish a verified laboratory arrival through the shared HTTP API.
 
-    def maybe_send(self, row, view):
-        """O controlador precisa de uma hora de CHEGADA: só envia no quadro de chegadas."""
-        if view != "arrivals" or row["status"] != "revised_time" or not row["revised"]:
+    An operator explicitly maps the printed train label to a timetable key.
+    No direct TCP bypass, automatic physical motion or live CP claim.
+    """
+    def __init__(self, args):
+        from camera_bridge import get_json, validate_observation
+        self.get_json = get_json
+        self.validate = validate_observation
+        self.url = args.dashboard_url.rstrip("/")
+        self.train_id = args.train_id
+        self.trip_train = norm(args.trip_train)
+        self.min_votes = args.min_votes
+        self.replay = args.replay_observed_at
+        self.sent = None
+
+    def maybe_send(self, row, view, stamp=None):
+        if view != "arrivals" or norm(row.get("train")) != self.trip_train:
             return None
-        if norm(row["train"]) != self.trip_train:
+        if row.get("state_votes", 0) < self.min_votes:
             return None
-        observed = datetime.now().astimezone()
-        hour, minute = map(int, row["revised"].split(":"))
-        eta = observed.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if eta < observed - timedelta(hours=12):
-            eta += timedelta(days=1)
-        self.scenario["train"]["updates"] = [{"timestamp": observed.isoformat(), "eta": eta.isoformat()}]
-        events = self.build(self.scenario)
-        if not events:
-            return "sem atraso positivo — nada enviado"
-        self.transmit(events, "tcp", self.host, self.port, 0)
-        return self.encode(events[0]).decode().rstrip()
+        if row.get("status") == "revised_time" and row.get("revised"):
+            eta = row["revised"]
+        elif row.get("status") == "scheduled":
+            eta = row["scheduled"]
+            if self.sent is None:
+                return None  # do not clear a manual hold on camera startup
+        else:
+            return None  # cancellations / unknowns are logged, not converted to ETA
+        state = (row["scheduled"], eta, row["status"])
+        if self.sent == state:
+            return None
+        observed = self.replay or (stamp or datetime.now().astimezone()).astimezone().isoformat()
+        dataset = self.get_json(self.url + "/api/shared-schedule")
+        payload = {"kind": "arrival_board_consensus", "confirmed": True,
+                   "station_id": dataset["station_id"], "train_id": self.train_id,
+                   "eta_hhmm": eta, "observed_at": observed, "view": view,
+                   "scheduled_hhmm": row["scheduled"], "state_votes": row["state_votes"],
+                   "train_label": row["train"], "replay": bool(self.replay)}
+        self.validate(dataset, payload)
+        result = self.get_json(self.url + "/api/rail/observation", payload)
+        delivery = result.get("delivery", {})
+        cleared = delivery.get("status") == "DELAY_CLEARED" and all(
+            item.get("status") == "CANCELLED_CONFIRMED" for item in delivery.get("cancel_requests", []))
+        if not (delivery.get("controller_processed") or cleared):
+            raise RuntimeError("Controller confirmation missing: " + str(delivery))
+        self.sent = state
+        return delivery
 
 
 # =====================================================================
@@ -295,6 +330,7 @@ class StreamingOutput(io.BufferedIOBase):
         with self.condition:
             self.frame = buf
             self.condition.notify_all()
+        return len(buf)
 
 
 class App:
@@ -527,14 +563,20 @@ def capture_loop(app, picam2, stop):
             history.clear()
             known.clear()
             last_view = view
-        if rows:
-            history.append(rows)
+        history.append(rows if not error else [])
         agreed = consensus(history, args.min_votes)
         events = detect_changes(agreed, known)
 
         accuracy = {}
-        if truth:
-            real = truth_rows(truth)
+        if truth and truth.get("view") == view and isinstance(truth.get("trains"), list):
+            try:
+                real = truth_rows(truth)
+            except (KeyError, TypeError):
+                logging.warning("Ground-truth response has an incompatible row schema")
+                real = []
+        else:
+            real = []
+        if real:
             frame_cmp, cons_cmp = compare(rows, real), compare(agreed, real)
             acc_sum["frame"] += frame_cmp["accuracy"]
             acc_sum["n"] += 1
@@ -556,17 +598,26 @@ def capture_loop(app, picam2, stop):
             })
 
         logged = []
-        for ev in events:
-            record = {"timestamp": stamp.isoformat(timespec="seconds"), "view": view, **ev}
-            if sender:
+        # Retry publication after temporary network failure on subsequent
+        # confirmed photos, rather than losing a changed ETA permanently.
+        if sender and not error:
+            for row in agreed:
                 try:
-                    record["denm"] = sender.maybe_send(ev, view)
+                    delivered = sender.maybe_send(row, view, stamp)
+                    if delivered is not None:
+                        record = {"timestamp": stamp.isoformat(timespec="seconds"),
+                                  "view": view, "kind": "delivery", **row,
+                                  "delivery": delivered}
+                        logged.append(record)
                 except Exception as exc:
-                    record["denm_error"] = str(exc)
+                    logging.warning("MobiLink delivery not confirmed: %s", exc)
+        for ev in events:
+            logged.append({"timestamp": stamp.isoformat(timespec="seconds"),
+                           "view": view, "kind": "board_change", **ev})
+        for record in logged:
             with (out_dir / "eventos.jsonl").open("a") as f:
                 f.write(json.dumps(record, ensure_ascii=False) + "\n")
             print("EVENTO:", json.dumps(record, ensure_ascii=False), flush=True)
-            logged.append(record)
 
         print(f"[{stamp:%H:%M:%S}] {len(rows)} linhas lidas, {len(agreed)} confirmadas, "
               f"OCR {ocr_seconds}s" + (f", acerto {accuracy['frame']:.0%}" if accuracy else "")
@@ -592,10 +643,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--interval", type=float, default=10, help="segundos entre fotos (10)")
     parser.add_argument("--port", type=int, default=8000, help="porta do stream (8000)")
+    parser.add_argument("--bind", default="127.0.0.1", help="endereço do stream; por defeito só local")
     parser.add_argument("--truth", help="URL de /api/current do painel, para medir o acerto")
     parser.add_argument("--buffer-dir", default="/dev/shm/painel", help="fotos temporárias (RAM)")
     parser.add_argument("--max-photos", type=int, default=5)
-    parser.add_argument("--out-dir", default="/home/pi/Documents/projeto",
+    parser.add_argument("--out-dir", default=str(BASE / "captures" / "camera"),
                         help="onde guardar eventos.jsonl e acerto.csv")
     parser.add_argument("--corners", default=str(BASE / "cantos.json"),
                         help="cantos manuais (recurso quando a deteção automática falha)")
@@ -609,18 +661,24 @@ def main():
     parser.add_argument("--ev", type=float, default=-1.0,
                         help="compensação de exposição; negativo evita texto 'estourado' (-1)")
     parser.add_argument("--lens", type=float, help="foco manual (Camera Module 3), em dioptrias, ex.: 2.0")
-    parser.add_argument("--send", action="store_true", help="enviar DENM ao controlador")
-    parser.add_argument("--trip-train", help='comboio do cenário, ex.: "SUBU 18413" (obrigatório com --send)')
-    parser.add_argument("--scenario", type=Path)
-    parser.add_argument("--host")
-    parser.add_argument("--controller-port", type=int, help="porta do controlador (padrão: cenário)")
+    parser.add_argument("--send", action="store_true", help="publicar consenso de chegadas no MobiLink")
+    parser.add_argument("--trip-train", help='etiqueta visível do comboio, ex.: "SUBU 18413"')
+    parser.add_argument("--train-id", help="chave exata do comboio em /api/shared-schedule")
+    parser.add_argument("--dashboard-url", help="URL local ou túnel SSH para o dashboard MobiLink")
+    parser.add_argument("--replay-observed-at", help="timestamp ISO explícito para replay do cenário histórico")
     args = parser.parse_args()
-    if args.send and not args.trip_train:
-        parser.error("--send precisa de --trip-train")
-    if args.send:
-        import photo_to_mobilink
-        if not photo_to_mobilink.MOBILINK:
-            parser.error("--send precisa do protocol.py e do train_sim.py na mesma pasta")
+    if not 2 <= args.min_votes <= args.votes_window <= 10:
+        parser.error("Use 2 <= min-votes <= votes-window <= 10")
+    if not math.isfinite(args.interval) or args.interval <= 0 or args.max_photos < 1:
+        parser.error("Interval and buffer size must be positive")
+    if args.send and not all((args.trip_train, args.train_id, args.dashboard_url)):
+        parser.error("--send requires --trip-train, --train-id and --dashboard-url")
+    if args.replay_observed_at:
+        try:
+            if datetime.fromisoformat(args.replay_observed_at).tzinfo is None:
+                raise ValueError("timezone missing")
+        except ValueError:
+            parser.error("--replay-observed-at needs an ISO timestamp with timezone")
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
@@ -670,8 +728,8 @@ def main():
     worker = threading.Thread(target=capture_loop, args=(app, picam2, stop), daemon=True)
     worker.start()
 
-    web = StreamingServer(("", args.port), make_handler(app, output))
-    print(f"Stream e estado: http://<IP-do-pi>:{args.port}  ·  foto a cada {args.interval:g}s"
+    web = StreamingServer((args.bind, args.port), make_handler(app, output))
+    print(f"Stream e estado: http://{args.bind}:{args.port}  ·  foto a cada {args.interval:g}s"
           + (f"  ·  verdade: {args.truth}" if args.truth else "")
           + ("\nCantos: automático (deteção do ecrã em cada foto)" if detect_panel and not app.manual
              else "\nCantos: manuais (" + args.corners + ")"))

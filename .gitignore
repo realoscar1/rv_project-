@@ -20,3 +20,8 @@ data/gtfs/
 # Local captures and imported measurement data
 captures/
 *.pyc
+# Local camera alignment and observations
+cantos.json
+painel.json
+eventos.jsonl
+acerto.csv
