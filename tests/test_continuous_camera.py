@@ -14,7 +14,7 @@ ROW = {"scheduled":"08:45","destination":"CAIS DO SODRE","platform":"LC",
        "train":"SUBU","status":"revised_time","revised":"08:50"}
 OBS = {"kind":"arrival_board_consensus","confirmed":True,"station_id":"OEIRAS",
        "train_id":TRAIN,"eta_hhmm":"08:50","observed_at":"2026-12-02T08:48:00+00:00",
-       "view":"arrivals","scheduled_hhmm":"08:45","state_votes":2,"train_label":"SUBU"}
+       "view":"arrivals","scheduled_hhmm":"08:45","state_votes":2,"train_label":"SUBU","origin":"CAIS DO SODRE"}
 
 
 class ContinuousCameraTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class ContinuousCameraTests(unittest.TestCase):
 
     def test_board_payload_guards(self):
         self.assertEqual(validate_observation(DATASET,OBS)["observation_source"],BOARD_SOURCE)
-        for bad in ({"view":"departures"},{"state_votes":1},{"scheduled_hhmm":"08:44"},
+        for bad in ({"view":"departures"},{"state_votes":1},{"scheduled_hhmm":"08:44"},{"origin":"CASCAIS"},
                     {"observed_at":"2026-12-09T08:48:00+00:00"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_observation(DATASET,dict(OBS,**bad))

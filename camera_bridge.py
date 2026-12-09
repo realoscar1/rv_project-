@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
+import unicodedata
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -48,6 +49,13 @@ def validate_observation(dataset, data):
         raise ValueError('Timezone offset required')
     if kind == 'arrival_board_consensus' and data.get('scheduled_hhmm') != scheduled.strftime('%H:%M'):
         raise ValueError('OCR scheduled time does not match the selected timetable trip')
+    if kind == 'arrival_board_consensus':
+        def key(text):
+            return ''.join(c for c in unicodedata.normalize('NFKD', str(text)).upper()
+                           if c.isascii() and c.isalnum())
+        expected_origin = train['origin_direction'].split('→', 1)[0].strip()
+        if key(data.get('origin', '')) != key(expected_origin):
+            raise ValueError('OCR origin does not match the selected timetable trip')
     local_observed = observed.astimezone(scheduled.tzinfo)
     if local_observed.date().isoformat() != dataset['service_date']:
         raise ValueError('Observation date does not match the timetable snapshot')

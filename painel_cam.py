@@ -52,11 +52,31 @@ except ImportError:
 #  Processamento (funções puras: podem ser testadas sem câmara)
 # =====================================================================
 
+def validate_corners(corners, width=1920, height=1080):
+    """Reject invalid or self-intersecting polygons before changing the crop."""
+    if not isinstance(corners, list) or len(corners) != 4:
+        raise ValueError("Expected four corners (TL, TR, BR, BL)")
+    points = []
+    for pt in corners:
+        if not isinstance(pt, (tuple, list)) or len(pt) != 2 or any(
+                type(x) not in (int, float) or not math.isfinite(x) for x in pt):
+            raise ValueError("Invalid corner")
+        x, y = pt
+        if not 0 <= x < width or not 0 <= y < height:
+            raise ValueError("Corner outside image")
+        points.append([x, y])
+    edges = [((points[(i+1)%4][0]-points[i][0]), (points[(i+1)%4][1]-points[i][1])) for i in range(4)]
+    crosses = [edges[i][0]*edges[(i+1)%4][1]-edges[i][1]*edges[(i+1)%4][0] for i in range(4)]
+    if min(crosses) <= 0:
+        raise ValueError("Corners must form a clockwise convex polygon")
+    return points
+
+
 def straighten(image, corners, width=1920):
     """Recorta o ecrã e corrige a perspetiva. corners = [TL, TR, BR, BL] em píxeis da foto."""
     if not corners:
         return image
-    (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = corners
+    (tlx, tly), (trx, try_), (brx, bry), (blx, bly) = validate_corners(corners, image.width, image.height)
     dist = lambda ax, ay, bx, by: ((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5
     w = (dist(tlx, tly, trx, try_) + dist(blx, bly, brx, bry)) / 2
     h = (dist(tlx, tly, blx, bly) + dist(trx, try_, brx, bry)) / 2
@@ -79,7 +99,15 @@ class AutoCorners:
         if detect_panel is None:
             return None
         corners, _title = detect_panel(image)
+        if not corners:
+            self.recent.clear()
+            return None
         if corners:
+            try:
+                validate_corners(corners, image.width, image.height)
+            except ValueError:
+                self.recent.clear()
+                return None
             # câmara mexeu muito? recomeça a média
             if self.recent and max(abs(a - b) for p, q in zip(corners, self.recent[-1])
                                    for a, b in zip(p, q)) > 60:
@@ -156,7 +184,10 @@ def consensus(history, min_votes=2):
             train = norm(row.get("train"))
             if not isinstance(scheduled, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", scheduled) or not train:
                 continue
-            groups[(scheduled, train)].append(row)
+            origin = norm(row.get("destination"))
+            if not origin:
+                continue
+            groups[(scheduled, train, origin)].append(row)
         for key, candidates in groups.items():
             if len(candidates) != 1:
                 continue  # ambiguous duplicate rows do not vote
@@ -184,7 +215,7 @@ def detect_changes(rows, known):
     """Log newly observed revised times or cancellations, without duplicate events."""
     events = []
     for row in rows:
-        key = (row["scheduled"], norm(row["train"]))
+        key = (row["scheduled"], norm(row["train"]), norm(row.get("destination")))
         state = (row["status"], row["revised"])
         if known.get(key) != state:
             if row["status"] in ALERT_STATUSES:
@@ -236,7 +267,8 @@ class DenmSender:
                    "station_id": dataset["station_id"], "train_id": self.train_id,
                    "eta_hhmm": eta, "observed_at": observed, "view": view,
                    "scheduled_hhmm": row["scheduled"], "state_votes": row["state_votes"],
-                   "train_label": row["train"], "replay": bool(self.replay)}
+                   "train_label": row["train"], "origin": row.get("destination"),
+                   "replay": bool(self.replay)}
         self.validate(dataset, payload)
         result = self.get_json(self.url + "/api/rail/observation", payload)
         delivery = result.get("delivery", {})
@@ -301,6 +333,7 @@ img.onclick=async e=>{
  picking=null;document.getElementById('hint').textContent='Cantos guardados.';
 };
 const pct=v=>v==null?'—':(100*v).toFixed(0)+'%';
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function poll(){
  try{
   const s=await (await fetch('status.json')).json();
@@ -309,11 +342,11 @@ async function poll(){
   document.getElementById('mode').textContent=M[s.corners_mode]||'';
   const a=s.accuracy||{};
   document.getElementById('info').innerHTML=
-   `Última foto: <b>${s.captured_at||'—'}</b> · OCR: ${s.ocr_seconds??'—'} s · Quadro: <b>${s.view||'—'}</b><br>`+
+   `Última foto: <b>${esc(s.captured_at||'—')}</b> · OCR: ${s.ocr_seconds??'—'} s · Quadro: <b>${esc(s.view||'—')}</b><br>`+
    `Acerto (1 foto): <b>${pct(a.frame)}</b> · Acerto (votação): <b>${pct(a.consensus)}</b> · Média (1 foto): ${pct(a.frame_avg)} · Média (votação): ${pct(a.consensus_avg)}`+
-   (s.error?`<br><span class="cancelled">Erro: ${s.error}</span>`:'');
+   (s.error?`<br><span class="cancelled">Erro: ${esc(s.error)}</span>`:'');
   document.getElementById('rows').innerHTML=(s.consensus||[]).map(r=>
-   `<tr class="${r.status}"><td>${r.scheduled}</td><td>${r.destination}</td><td>${r.platform}</td><td>${r.train}</td><td>${r.status}${r.revised?' '+r.revised:''}</td><td>${r.votes}</td></tr>`).join('');
+   `<tr class="${esc(r.status)}"><td>${esc(r.scheduled)}</td><td>${esc(r.destination)}</td><td>${esc(r.platform)}</td><td>${esc(r.train)}</td><td>${esc(r.status)}${r.revised?' '+r.revised:''}</td><td>${esc(r.votes)}</td></tr>`).join('');
   document.getElementById('events').textContent=(s.events||[]).map(e=>JSON.stringify(e)).join('\\n');
  }catch(e){}
 }
@@ -350,14 +383,15 @@ class App:
     def load_corners(self):
         try:
             corners = json.loads(self.corners_file.read_text())
-            return corners if len(corners) == 4 else None
-        except (OSError, ValueError):
+            return validate_corners(corners) if corners else None
+        except (OSError, ValueError, TypeError):
             return None
 
     def set_corners(self, corners):
         """Cantos clicados na página → modo manual. Lista vazia → volta ao automático."""
+        valid = validate_corners(corners) if corners != [] else None
         with self.lock:
-            self.saved = corners if len(corners) == 4 else None
+            self.saved = valid
             self.manual = self.saved is not None
             self.corners = self.saved or self.corners
             self.corners_file.write_text(json.dumps(self.saved or []))
@@ -426,11 +460,13 @@ def make_handler(app, output):
         def do_POST(self):
             if self.path != "/corners":
                 return self.send_error(404)
-            length = int(self.headers.get("Content-Length", 0))
             try:
+                length = int(self.headers.get("Content-Length", 0))
+                if not 0 <= length <= 4096:
+                    return self.send_error(413)
                 corners = json.loads(self.rfile.read(length) or b"[]")
                 app.set_corners(corners)
-            except ValueError:
+            except (ValueError, TypeError):
                 return self.send_error(400)
             self.send_body(b"{}", "application/json")
 
