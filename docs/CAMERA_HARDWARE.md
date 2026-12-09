@@ -42,3 +42,11 @@ The latest board parser from the Pi preserves destination normalization, train n
 ## Fast OCR update
 
 The latest Pi contribution lowers the target capture interval from 10 to 5 seconds and batches platform and train cell OCR. The integrated version uses Tesseract TSV coordinates to associate words with the correct cell, retains LC platform values and falls back to individual calls if a batch is incomplete or fails. Compare `python3 photo_to_mobilink.py image.jpg --board` with `--board --slow`, or use `painel_cam.py --slow-ocr`. Actual OCR speed and accuracy must be benchmarked on the Raspberry Pi; five seconds is a target, not a guaranteed processing latency. Existing arrival/origin/consensus guards remain in effect.
+
+## External OBUs on two Raspberry Pis
+
+Use an isolated trusted lab LAN. Do not expose the unauthenticated JSON TCP protocol to the Internet. On the PC run:
+
+    python web_dashboard.py --port 8080 --external-obus --open-browser
+
+The PC hosts the three software RSUs and Controller; no virtual OBU replaces either external car. Fixed ports are RSUs 8771–8773 (PC loopback), OBU1 8781 and OBU2 8782. Use SSH local forwarding PC-to-Pi for the OBU listener and reverse forwarding Pi-to-PC for its RSU and HTTP clock. On each Pi launch physical_obu.py with --obu OBU_1 or OBU_2, --bind its private IP and --peer-host the other Pi private IP. Both Pis need mutual LAN connectivity. Their direct peer TCP exchange is independent of RSU forwarding. No motors are energized by physical_obu.py. The main dashboard waits for both relayed peer reports before sending a train event. Example train delay +5 gives OBU1 HOLD +2 in the original reference scenario. Use optional --arrival-min 2/4 and --dwell-min 1 on each OBU and PC --protect-without-alternative to reproduce the manually configured relative ETA example (train arrives +5 from 08:48, so delay +8 from scheduled 08:45). The arrival forecasts are manual replay inputs, not measured position. Restart all processes for a new scenario if their status changes. Network message receipt is not evidence of physical movement or radio standards compliance. The motor adapter remains a separate supervised dry-run/pulse diagnostic; automatic stopping at the correct physical stop and restarting are not implemented. 
