@@ -17,6 +17,14 @@ class TestDepartureMotor(unittest.TestCase):
         self.drive.observe({'payload':dict(event_id='e',source_message_id='m')})
     def step(self,seconds=0):
         return self.drive.evaluate(self.node,self.net,self.now+timedelta(seconds=seconds),lambda s:None,lambda:seconds)
+    def test_two_armed_cars(self):
+        from unittest.mock import Mock
+        self.drive.mode = "hardware"
+        self.drive.route = Mock()
+        self.net["buses"][1]["motion"] = "HARDWARE_ARMED"
+        self.assertEqual(self.step(), "BLOCKED_TRACK_BUSY")
+        self.drive.route.start.assert_not_called()
+
     def test_once(self):
         self.step();self.step(2)
         self.assertEqual(self.motor.commands,[('f',20),('s',0)])

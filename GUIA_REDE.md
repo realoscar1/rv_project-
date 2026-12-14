@@ -32,7 +32,7 @@ No PC, copia os módulos de rede para o Pi 4 das RSUs:
 ```powershell
 ssh pi@HOST_RSU "mkdir -p ~/mobilink-live/config"
 scp rsu_app.py controller.py protocol.py state_store.py sim_clock.py mobilink.py physical_obu.py obu_app.py pi@HOST_RSU:~/mobilink-live/
-scp -r hardware dr_route.py route_drive.py track_live.py departure_motor.py pi@HOST_RSU:~/mobilink-live/
+scp -r hardware dr_profile.example.json dr_route.py departure_motor.py pi@HOST_RSU:~/mobilink-live/
 scp config/infrastructure_oeiras.json pi@HOST_RSU:~/mobilink-live/config/
 ```
 
@@ -42,11 +42,11 @@ Entra NO Pi 4 das RSUs com `ssh pi@HOST_RSU` e copia para os carros:
 cd ~/mobilink-live
 ssh pi@10.1.22.3 'mkdir -p ~/mobilink-live/config'
 scp physical_obu.py obu_app.py controller.py protocol.py state_store.py sim_clock.py mobilink.py pi@10.1.22.3:~/mobilink-live/
-scp -r hardware dr_route.py route_drive.py track_live.py departure_motor.py pi@10.1.22.3:~/mobilink-live/
+scp -r hardware dr_profile.example.json dr_route.py departure_motor.py pi@10.1.22.3:~/mobilink-live/
 scp config/infrastructure_oeiras.json pi@10.1.22.3:~/mobilink-live/config/
 ssh pi@10.1.22.4 'mkdir -p ~/mobilink-live/config'
 scp physical_obu.py obu_app.py controller.py protocol.py state_store.py sim_clock.py mobilink.py pi@10.1.22.4:~/mobilink-live/
-scp -r hardware dr_route.py route_drive.py track_live.py departure_motor.py pi@10.1.22.4:~/mobilink-live/
+scp -r hardware dr_profile.example.json dr_route.py departure_motor.py pi@10.1.22.4:~/mobilink-live/
 scp config/infrastructure_oeiras.json pi@10.1.22.4:~/mobilink-live/config/
 ```
 

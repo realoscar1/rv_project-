@@ -37,9 +37,7 @@ EVAL_DIR = Path(__file__).parent / 'results'
 EVAL_LOCK = threading.Lock()
 RAIL = RailBridge()
 
-from track_live import Track
 ROOT = Path(__file__).parent
-TRACK = Track(ROOT/"data"/"track_profiles.json")
 SCENARIO = ROOT / 'config' / 'scenario_oeiras_handover.json'  # Existing visual TCP demo
 PANEL_SCENARIO = ROOT / 'config' / 'scenario_oeiras_panel_tcp.json'  # V6 TCP test: synthetic buses
 EVALUATION_PROFILES = {
@@ -624,18 +622,6 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         route = parsed.path
         params = parse_qs(parsed.query)
-        if route == '/api/track':
-            return self.respond(TRACK.snapshot())
-        if route in ('/pista/', '/pista/track_vision.js'):
-            name='track_camera.html' if route=='/pista/' else 'track_vision.js'
-            blob=(ROOT/name).read_bytes()
-            self.send_response(200)
-            self.send_header('Content-Type','text/html; charset=utf-8' if name.endswith('.html') else 'text/javascript')
-            self.send_header('Content-Length',str(len(blob)))
-            self.send_header('Cache-Control','no-store')
-            self.end_headers()
-            self.wfile.write(blob)
-            return
         if route in ('/', '/index.html'):
             blob = (ROOT / 'index.html').read_bytes()
             self.send_response(200)
@@ -794,14 +780,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({'ok':False, 'error':'Invalid JSON'}, 400)
         if not isinstance(data, dict):
             return self.respond({'ok':False,'error':'Expected a JSON object'},400)
-        if route == '/api/track':
-            if self.headers.get('X-MobiLink-Track')!='1' or not isinstance(RAIL,LiveRail):
-                return self.respond({'error':'Inicia o dashboard com --live'},403)
-            try:
-                TRACK.update(data)
-                return self.respond(TRACK.snapshot())
-            except (KeyError,ValueError,TypeError,OSError) as exc:
-                return self.respond({'error':str(exc)},400)
         if route == '/api/cooperative':
             try:
                 return self.respond({'ok':True, **run_cooperative(data)})

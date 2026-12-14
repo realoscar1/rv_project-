@@ -65,6 +65,9 @@ class DepartureMotor:
                 not any(p['obu_id']!=b['obu_id'] and 0 <= (pc-stamp(p['timestamp'])).total_seconds()<=8
                         for p in b.get('peer_observations',[])) for b in buses):
             self.inhibit('V2V')
+        elif self.mode == 'hardware' and self.route is not None and any(
+                b.get('motion') != 'OFF' for b in buses if b['obu_id'] != cfg['obu_id']):
+            self.inhibit('TRACK_BUSY')
         elif (bus.get('trip_id')!=cfg['trip_id'] or bus.get('rsu_id')!=node.rsu_id or
               bus.get('pending_control',True) or bus.get('hold_state')!='NONE' or
               stamp(bus['departure'])!=stamp(cfg['departure_time']) or

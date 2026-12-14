@@ -1,0 +1,9 @@
+{
+  "obu": "OBU_1",
+  "duty": null,
+  "runs": [
+    {"distance": null, "seconds": null, "coast": null},
+    {"distance": null, "seconds": null, "coast": null},
+    {"distance": null, "seconds": null, "coast": null}
+  ]
+}

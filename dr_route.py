@@ -1,49 +1,101 @@
-"""One straight trip. P4 is the departure line. Distances are in metres."""
+"""One straight trip using only local monotonic time and PWM calibration."""
+import json
+import math
+import statistics
 import threading
-from route_drive import RouteDrive
-from track_live import MARKS, number
+import time
+
+END = 5.4
 
 
-class DeadReckoning(RouteDrive):
-    """Integrate commanded motion. GPIO also requires the independent camera lease."""
+def number(value, low, high):
+    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"Expected a finite value between {low} and {high}")
+    return value
 
-    def __init__(self, *args, p5, dwell, simulated_speed=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.p5 = number(p5, .2, MARKS[-1] - .2)
+
+def load_profile(path, car, duty):
+    """Read three independent runs, in metres and seconds, for one PWM."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("Expected a calibration object")
+    # Also accept profiles saved by the previous dashboard.
+    if car in data:
+        data = data[car]
+    elif data.get("obu") != car:
+        raise ValueError("Wrong OBU calibration")
+    if not isinstance(data, dict) or data.get("duty") != duty or type(data.get("duty")) is not int:
+        raise ValueError("Calibration PWM mismatch")
+    runs = data.get("runs")
+    if not isinstance(runs, list) or len(runs) != 3:
+        raise ValueError("Three calibration runs required")
+    speeds, coasts = [], []
+    for row in runs:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid run")
+        distance = number(row.get("distance"), .1, END)
+        seconds = number(row.get("seconds"), .05, 120)
+        speeds.append(number(distance / seconds, .05, 1.5))
+        coasts.append(number(row.get("coast"), 0, 1.5))
+    if max(speeds) > 1.35 * min(speeds):
+        raise ValueError("Inconsistent calibration speeds")
+    return statistics.median(speeds), max(speeds), max(coasts)
+
+
+class DeadReckoning:
+    def __init__(self, car, duty, motor, *, p5, dwell, simulated_speed=None,
+                 profile=None, clock=time.monotonic):
+        self.car, self.duty, self.motor = car, duty, motor
+        self.clock = clock
+        self.p5 = number(p5, .2, END - .2)
         self.dwell = number(dwell, 1, 120)
-        self.speed = None if simulated_speed is None else number(simulated_speed, .05, 1.5)
-        self.camera = simulated_speed is None
-        self.s = 0.
-        self.velocity = 0.
-        self.state = 'AT_P4'
-        self.network_deadline = 0
+        if (profile is None) == (simulated_speed is None):
+            raise ValueError("Choose either measured profile or simulated speed")
+        if profile is not None:
+            self.speed, self.vmax, self.coast = load_profile(profile, car, duty)
+            # Reserve for loop latency and errors. Budget each motor cut separately.
+            self.margin = .08 + .30 * self.vmax
+            if min(self.p5, END-self.p5) <= self.margin+self.coast+.1:
+                raise ValueError("Insufficient stopping distance")
+            self.source = "DR_CALIBRATED"
+        else:
+            self.speed = self.vmax = number(simulated_speed, .05, 1.5)
+            self.coast = self.margin = 0.
+            self.source = "DR_SIM"
+        self.s = self.upper = self.velocity = 0.
+        self.state = "AT_P4"
+        self.lock = threading.RLock()
+        self.stopped = threading.Event()
+        self.started = False
+        self.network_deadline = 0.
         self.second_leg = False
 
     def report(self):
         with self.lock:
             eta = None
-            if self.state == 'TO_P5':
-                eta = round(max(0., self.p5-self.margin-self.s)/self.speed, 2)
-            elif self.state == 'AT_P5':
+            if self.state == "TO_P5":
+                eta = round(max(0., self.p5-self.margin-self.coast-self.upper)/self.vmax, 2)
+            elif self.state == "AT_P5":
                 eta = 0.
             return dict(position_m=round(self.s, 3), speed_mps=self.velocity, eta_p5_s=eta,
-                        phase=self.state, source='DR_CAMERA' if self.camera else 'DR_SIM',
-                        p5_m=self.p5)
+                        phase=self.state, source=self.source, p5_m=self.p5)
 
     def heartbeat(self):
         with self.lock:
             now = self.clock()
             if self.started and now > self.network_deadline:
-                self.stop('LINK')
+                self.stop("LINK")
             else:
                 self.network_deadline = now + 2
 
-    def stop(self, reason='ABORT'):
+    def stop(self, reason="ABORT"):
         with self.lock:
+            if self.stopped.is_set():
+                return
+            self.stopped.set()
             self.velocity = 0.
-            if not self.camera:
-                self.position = self.s
-            super().stop(reason)
+            self.state = "ROUTE_" + reason
+            self.motor.stop()
 
     def start(self):
         with self.lock:
@@ -51,88 +103,60 @@ class DeadReckoning(RouteDrive):
                 return self.state
             self.started = True
             try:
-                begin = self.clock()
-                self.margin = 0.
-                if self.camera:
-                    self.verify(self.read(), True)
-                    if self.clock()-begin > .18:
-                        raise ValueError('LATENCY')
-                    self.margin = self.profile['margin']
-                    self.speed = self.profile['speed']
-                    if min(self.p5, MARKS[-1]-self.p5) <= self.margin+.1:
-                        raise ValueError('STOP_SPACING')
-                    self.end += self.dwell
                 self.last = self.clock()
                 self.network_deadline = self.last + 2
-                self.lease = begin + .30
-                self.state = 'TO_P5'
+                self.state = "TO_P5"
                 self.velocity = self.speed
                 self.motor.forward(self.duty)
                 threading.Thread(target=self.watchdog, daemon=True).start()
                 self.worker = threading.Thread(target=self.monitor, daemon=True)
                 self.worker.start()
             except Exception:
-                self.stop('START_FAILED')
+                self.stop("START_FAILED")
             return self.state
 
     def step(self, now):
         if self.stopped.is_set():
             return
-        if now > self.network_deadline or now < self.last or now-self.last > .30:
-            self.stop('TIMEOUT')
+        dt = now - self.last
+        if now > self.network_deadline or not 0 <= dt <= .30:
+            self.stop("TIMEOUT")
             return
-        self.s = min(MARKS[-1] if self.second_leg else self.p5, self.s + self.velocity * (now-self.last))
         self.last = now
-        if self.state == 'AT_P5':
+        if self.state == "AT_P5":
             if now >= self.resume:
                 self.second_leg = True
-                self.state = 'TO_END'
+                self.state = "TO_END"
                 self.velocity = self.speed
-                self.progress_at = now
                 self.motor.forward(self.duty)
             return
-        target = MARKS[-1] if self.second_leg else self.p5
-        if self.camera and abs(self.position-self.s) > self.margin+.10:
-            self.stop('DRIFT')
-            return
-        if max(self.s, self.position or 0.) >= target-self.margin:
+        target = END if self.second_leg else self.p5
+        self.s = min(target, self.s + self.velocity * dt)
+        self.upper += self.vmax * dt
+        if self.upper + self.coast + self.margin >= target:
+            # Account for roll-out once, then freeze throughout the dwell.
+            self.s = min(target, self.s + self.coast)
+            self.upper = min(target, self.upper + self.coast)
             if self.second_leg:
-                self.stop('CUTOFF')
+                self.stop("CUTOFF")
             else:
                 self.motor.stop()
                 self.velocity = 0.
-                self.state = 'AT_P5'
+                self.state = "AT_P5"
                 self.resume = now + self.dwell
-                self.progress_at = now
+
+    def watchdog(self):
+        while not self.stopped.wait(.015):
+            with self.lock:
+                now = self.clock()
+                if now > self.network_deadline or now-self.last > .30:
+                    self.stop("WATCHDOG")
+                    return
 
     def monitor(self):
         try:
-            while not self.stopped.wait(.04):
-                start = self.clock()
-                frame = self.read() if self.camera else None
+            while not self.stopped.wait(.02):
                 with self.lock:
-                    if self.stopped.is_set():
-                        return
-                    now = self.clock()
-                    if now-start > .18 or now > self.lease:
-                        self.stop('LATENCY')
-                        return
-                    if self.camera:
-                        if self.state == 'AT_P5':
-                            self.progress_at = now
-                        if self.verify(frame):
-                            self.stop('CUTOFF')
-                            return
-                        if self.state == 'AT_P5':
-                            if self.position > self.p5+.05:
-                                self.stop('OVERSHOOT')
-                                return
-                            if now >= self.resume:
-                                if self.position < self.p5-self.margin-.10 or frame['cars'][self.car]['speed'] is None or abs(frame['cars'][self.car]['speed']) > .10:
-                                    self.stop('P5_UNCONFIRMED')
-                                    return
-                                self.s = self.position
-                    self.step(now)
-                    self.lease = start + .30
+                    self.step(self.clock())
         except Exception:
-            self.stop('LOST')
+            self.stop("ERROR")

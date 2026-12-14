@@ -166,7 +166,10 @@ def run(args, drive=None):
                             with urlopen(args.dashboard_url.rstrip("/")+"/api/rail/network", timeout=.5) as res:
                                 net = json.load(res)["network"]
                             peer_msg = node.peer_registry.get(peer["obu_id"])
-                            if not net["external_obus_ready"] or not peer_msg or not 0 <= (
+                            occupied = args.motor == "hardware" and not any(
+                                b["obu_id"] == peer["obu_id"] and b.get("motion") == "OFF"
+                                for b in net["buses"])
+                            if occupied or not net["external_obus_ready"] or not peer_msg or not 0 <= (
                                 datetime.fromisoformat(net["simulation_clock"]) -
                                 datetime.fromisoformat(peer_msg["timestamp"])
                             ).total_seconds() <= 3:
@@ -222,12 +225,17 @@ def main():
     parser.add_argument("--duty",type=int,default=20)
     parser.add_argument("--seconds",type=float,default=0.25,help="Single traction pulse in seconds, up to 1")
     parser.add_argument("--depart-in-seconds",type=int,help="Seconds from launch, for an OBU already at stop")
-    parser.add_argument("--route",action="store_true",help="Supervised camera-guided straight run instead of a short pulse")
+    parser.add_argument("--route",action="store_true",help="Two-stop dead reckoning run")
     parser.add_argument("--shared-schedule", action="store_true")
     parser.add_argument("--p5-m", type=float, help="Second stop in metres from P4 at START")
     parser.add_argument("--p5-dwell", type=float, default=5)
-    parser.add_argument("--dr-speed", type=float, help="Dry-run speed in m/s without track camera")
+    parser.add_argument("--dr-speed", type=float, help="Simulated speed in m/s, dry-run only")
+    parser.add_argument("--dr-profile", type=Path, help="Local PWM calibration JSON")
     args=parser.parse_args()
+    if args.route and (args.p5_m is None or (args.dr_speed is None) == (args.dr_profile is None)):
+        parser.error("--route requires --p5-m and exactly one of --dr-profile or --dr-speed")
+    if args.dr_profile and not args.route:
+        parser.error("--dr-profile requires --route")
     if args.shared_schedule and (not args.live or args.arrival_min != 0 or args.depart_in_seconds is not None or args.status_file):
         parser.error("--shared-schedule requires --live --arrival-min 0 without overrides")
     if args.p5_m is not None and not args.route:
@@ -248,22 +256,20 @@ def main():
             from departure_motor import DepartureMotor
             from hardware.vehicle_adapter import GPIOMotor,DryRunMotor
             drive=DepartureMotor(DryRunMotor(),args.duty,args.seconds,args.motor)
+            if args.route:
+                from dr_route import DeadReckoning
+                drive.route = DeadReckoning(args.obu, args.duty, drive.motor, p5=args.p5_m,
+                    dwell=args.p5_dwell, simulated_speed=args.dr_speed, profile=args.dr_profile)
             if args.motor=="hardware":
-                action="one 5.40 m route with camera cutoff" if args.route else f"one {args.seconds}s pulse"
+                action="one timed DR route without position feedback" if args.route else f"one {args.seconds}s pulse"
                 if input(f"{args.obu}: verify wiring, clear track, power cutoff and supervision. Arm {action} at {args.duty}%? Type {args.obu} to arm: ").strip()!=args.obu:
                     return
                 for sig in (signal.SIGTERM,signal.SIGHUP):
                     signal.signal(sig,interrupt)
                 motor=GPIOMotor()
                 drive.motor=motor
-        if args.route:
-            from route_drive import RouteDrive
-            if args.p5_m is None:
-                drive.route=RouteDrive(args.dashboard_url,args.obu,args.duty,drive.motor)
-            else:
-                from dr_route import DeadReckoning
-                drive.route=DeadReckoning(args.dashboard_url,args.obu,args.duty,drive.motor,
-                    p5=args.p5_m,dwell=args.p5_dwell,simulated_speed=args.dr_speed)
+                if drive.route:
+                    drive.route.motor = motor
         run(args,drive)
     except KeyboardInterrupt:
         pass

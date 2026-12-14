@@ -21,8 +21,6 @@ jobs:
       - run: python check_external_obus.py
       - run: python check_dr_lab.py
       - run: python check_split_lab.py
-      - run: python check_route_tracking.py
-      - run: node check_track_vision.js
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-por fonts-dejavu-core
       - run: python check_live_lab.py
       - run: python check_motor_lab.py
