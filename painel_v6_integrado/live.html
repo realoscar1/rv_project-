@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Painel de Estação</title>
+    <link rel="stylesheet" href="style.css?v=2">
+</head>
+
+<body>
+
+<!-- Controlos da simulação (fora do ecrã) -->
+<section class="controls">
+<label>Comboio <input id="service" value="SUBU 18413"></label>
+<label>Origem <input id="origin" value="CAIS DO SODRÉ"></label>
+<label>Chegada <input id="scheduled" type="time"></label>
+<label>Atraso (min) <input id="delay" type="number" value="0" min="0" max="60" style="width:60px"></label>
+<button id="apply">Mostrar hora</button><button id="fullscreen">Ecrã inteiro</button>
+</section>
+
+<!-- Monitor da estação -->
+<div class="monitor">
+    <div class="screen" id="screen">
+
+        <header class="title-bar">
+            <div class="brand">
+                <span class="brand-icon"></span>
+                <span class="brand-text">
+                    <span id="station-name">Oeiras</span>
+                    <small>Painel Ferroviário</small>
+                </span>
+            </div>
+            <h1 id="board-title">CHEGADAS / ARRIVALS</h1>
+            <div id="clock">00:00</div>
+        </header>
+
+        <table class="board">
+            <colgroup>
+                <col class="c-time">
+                <col class="c-dest">
+                <col class="c-line">
+                <col class="c-train">
+                <col class="c-obs">
+            </colgroup>
+            <thead>
+                <tr>
+                    <th>HORA</th>
+                    <th id="dest-header">ORIGEM</th>
+                    <th class="center">LN</th>
+                    <th class="center">COMBOIO</th>
+                    <th>OBSERVAÇÕES</th>
+                </tr>
+            </thead>
+            <tbody id="train-list"></tbody>
+        </table>
+
+        <footer class="ticker">
+            <div id="message"></div>
+        </footer>
+
+    </div>
+</div>
+
+<p class="note">Painel de ensaio visual · sem comunicação com Controller · Atualizado às <span id="update-time"></span></p>
+
+<script>
+const $=id=>document.getElementById(id),fmt=d=>[d.getHours(),d.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':');
+$('scheduled').value=fmt(new Date(Date.now()+60000));
+function show(){let hour=$('scheduled').value;if(!hour)return;let delay=Math.max(0,Math.min(60,Number($('delay').value)||0)),[h,m]=hour.split(':').map(Number),d=new Date();d.setHours(h,m+delay,0,0);
+$('train-list').replaceChildren();let tr=document.createElement('tr');for(const [v,c] of [[hour,'time'],[$('origin').value.toUpperCase(),'dest'],['1','line'],[$('service').value.toUpperCase(),'train'],[delay?'NOVA HORA: '+fmt(d):'HORÁRIO CP',delay?'obs delayed':'obs']]){let td=document.createElement('td');td.textContent=v;td.className=c;tr.append(td)}$('train-list').append(tr);
+for(let i=1;i<8;i++){let r=document.createElement('tr');for(let j=0;j<5;j++)r.append(document.createElement('td'));$('train-list').append(r)}}
+$('apply').onclick=show;$('fullscreen').onclick=()=>$('screen').requestFullscreen();setInterval(()=>{$('clock').textContent=fmt(new Date());$('update-time').textContent=new Date().toLocaleTimeString('pt-PT')},500);show();
+</script>
+</body>
+</html>

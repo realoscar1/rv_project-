@@ -230,6 +230,39 @@ def detect_changes(rows, known):
 #  Envio de DENM (usa os módulos do colega: protocol.py e train_sim.py)
 # =====================================================================
 
+class LiveDenmSender:
+    def __init__(self,args):
+        from camera_bridge import get_json
+        self.get_json=get_json
+        self.url=args.dashboard_url.rstrip('/')
+        self.station=args.station_id
+        self.min_votes=args.min_votes
+        self.sent={}
+
+    def maybe_send(self,row,view,stamp=None):
+        if view!='arrivals' or row.get('state_votes',0)<self.min_votes: return None
+        status=row.get('status')
+        if status=='revised_time': eta=row.get('revised')
+        elif status=='cancelled': eta=row.get('scheduled')
+        elif status in ('scheduled','on_time','arriving'):
+            status='scheduled'; eta=row.get('scheduled')
+        else: return None
+        if not eta: return None
+        key=(row['train'],row['destination'],row['scheduled'])
+        state=(status,eta)
+        previous=self.sent.get(key)
+        if previous and previous[0]==state and time.monotonic()-previous[1]<20: return None
+        payload=dict(kind='arrival_board_consensus',confirmed=True,station_id=self.station,
+                     view=view,state_votes=row['state_votes'],train_label=row['train'],
+                     origin=row['destination'],scheduled_hhmm=row['scheduled'],eta_hhmm=eta,
+                     status=status,observed_at=(stamp or datetime.now().astimezone()).astimezone().isoformat())
+        delivery=self.get_json(self.url+'/api/rail/live-observation',payload).get('delivery',{})
+        if not delivery.get('controller_processed') or not delivery.get('rsu_confirmed'):
+            raise RuntimeError('Controller/RSU confirmation missing: '+str(delivery))
+        self.sent[key]=(state,time.monotonic())
+        return delivery
+
+
 class DenmSender:
     """Publish a verified laboratory arrival through the shared HTTP API.
 
@@ -557,7 +590,7 @@ def capture_loop(app, picam2, stop):
     known = {}
     last_view = None
     acc_sum = {"frame": 0.0, "consensus": 0.0, "n": 0, "n_cons": 0}
-    sender = DenmSender(args) if args.send else None
+    sender = (LiveDenmSender(args) if args.live else DenmSender(args)) if args.send else None
     auto = AutoCorners()
 
     next_shot = time.monotonic()
@@ -707,6 +740,8 @@ def main():
     parser.add_argument("--ev", type=float, default=-1.0,
                         help="compensação de exposição; negativo evita texto 'estourado' (-1)")
     parser.add_argument("--lens", type=float, help="foco manual (Camera Module 3), em dioptrias, ex.: 2.0")
+    parser.add_argument("--live", action="store_true")
+    parser.add_argument("--station-id", default="OEIRAS")
     parser.add_argument("--af", choices=("continuous", "each"), default="continuous",
                         help="autofoco contínuo (padrão) ou antes de cada foto")
     parser.add_argument("--af-speed", choices=("fast", "normal"), default="fast",
@@ -723,7 +758,9 @@ def main():
         parser.error("Interval and buffer size must be positive")
     if args.lens is not None and (not math.isfinite(args.lens) or args.lens < 0):
         parser.error("--lens must be finite and non-negative")
-    if args.send and not all((args.trip_train, args.train_id, args.dashboard_url)):
+    if args.live and (not args.send or not args.dashboard_url or args.replay_observed_at or args.train_id or args.trip_train):
+        parser.error("--live requires --send and --dashboard-url without replay or fixed trip")
+    if args.send and not args.live and not all((args.trip_train, args.train_id, args.dashboard_url)):
         parser.error("--send requires --trip-train, --train-id and --dashboard-url")
     if args.replay_observed_at:
         try:

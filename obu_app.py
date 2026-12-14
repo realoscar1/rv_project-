@@ -93,7 +93,7 @@ class OBUNode:
                 ("route_id", "trip_id", "direction_id", "stop_id", "stop_sequence",
                  "next_stop_index", "service_status", "departure_time", "occupancy", "can_hold",
                  "destination_arrival_time", "downstream_impact_passenger_seconds",
-                 "predicted_stop_arrival") if name in self.config}
+                 "predicted_stop_arrival","motion","tracking") if name in self.config}
 
     def send_peer_status(self, peer_id):
         """Send an actual TCP message to another OBU, not via a roadside unit."""
@@ -115,16 +115,16 @@ class OBUNode:
         self.peer_registry[peer] = message
         return "PEER_STATUS_RECEIVED", None
 
-    def announce(self) -> None:
+    def announce(self, realtime=False) -> None:
         """Announce on the selected RSU (TCP send is not receiver ACK)."""
         # Use the shared simulated day, not fixed message dates from demo_obu_sender.py.
-        earlier = moment(self._now()) - timedelta(seconds=100)
-        later = moment(self._now()) - timedelta(seconds=95)
+        earlier = moment(self._now()) - timedelta(seconds=0 if realtime else 100)
+        later = moment(self._now()) - timedelta(seconds=0 if realtime else 95)
         cam = make_message(
             "CAM", sender_id=self.config["obu_id"],
             timestamp=earlier.isoformat(),
             payload={name: self.config[name] for name in
-                     ("its_station_id", "latitude", "longitude", "speed_mps", "heading_deg")},
+                     ("its_station_id", "latitude", "longitude", "speed_mps", "heading_deg","tracking") if name in self.config},
         )
         status = make_message(
             "BUS_STATUS", sender_id=self.config["obu_id"], receiver_id=self.rsu_id,
@@ -158,6 +158,18 @@ class OBUNode:
             'from_rsu_id': old[0], 'to_rsu_id': new_rsu_id,
         })
 
+    def local_feasible(self, now, until):
+        """Check the local vehicle and its most recent direct V2V observation."""
+        if not self.config.get("autonomous"):
+            return True
+        eta = moment(self.config["predicted_stop_arrival"])
+        if eta > until or "BLOCKED" in self.config.get("motion", ""):
+            return False
+        if self.config["service_status"] == "AT_STOP" and self.config["speed_mps"] != 0:
+            return False
+        return any(0 <= (now-moment(peer["timestamp"])).total_seconds() <= 6
+                   for peer in self.peer_registry.values())
+
     def process(self, request: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
         """Evaluate one HOLD_REQUEST with the simulated clock and return a response.
 
@@ -165,6 +177,17 @@ class OBUNode:
         Duplicates return the earlier response and cannot extend the wait.
         """
         validate_message(request)
+        if request["type"] == "TRANSFER_EVENT" and request["payload"].get("live_observation"):
+            p=request["payload"]
+            if request["receiver_id"]!=self.config["obu_id"] or request["sender_id"]!=self.controller_id or request.get("via_rsu_id")!=self.rsu_id or self.config["stop_id"] not in p["target_stop_ids"]:
+                return "WRONG_ENDPOINT",None
+            if p.get("cancelled"): return "TRAIN_CANCELLED_RECEIVED",None
+            readiness=moment(p["eta"])+timedelta(seconds=p["transfer_seconds"])
+            departure=moment(self.config["departure_time"])
+            wait=(readiness-departure).total_seconds()
+            if wait<=0: return "CONNECTION_WITHOUT_HOLD",None
+            if wait>self.max_hold_seconds or departure<=moment(self._now()) or not self.config["can_hold"]: return "LOCAL_HOLD_NOT_FEASIBLE",None
+            return f"LOCAL_HOLD_FEASIBLE_{int(wait)}s",None
         if request["type"] == "V2V_STATUS":
             return self.process_peer_status(request)
         if request['type'] == 'HOLD_STATUS_QUERY':
@@ -196,7 +219,7 @@ class OBUNode:
             self.processed_requests[request_id] = None
             self._checkpoint("HOLD_NO_RESPONSE", request)
             return "NO_OPERATOR_RESPONSE", None
-        accepted = self.operator_decision == "approve"
+        accepted = self.operator_decision == "approve" and self.local_feasible(now, until)
         payload = {"request_id": request_id, "trip_id": data["trip_id"],
                    "decision": "APPROVED" if accepted else "REJECTED"}
         if accepted:
@@ -249,7 +272,7 @@ class OBUNode:
                 self.processed_controls[control_id] = ("NO_OPERATOR_RESPONSE", None)
                 self._checkpoint("CONTROL_NO_RESPONSE", command)
                 return "NO_OPERATOR_RESPONSE", None
-            elif self.operator_decision == "reject":
+            elif self.operator_decision == "reject" or not self.local_feasible(now, new_until):
                 decision = "REJECTED"
             else:
                 self.authorized_departure = p["hold_until"]

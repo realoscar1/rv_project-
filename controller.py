@@ -90,12 +90,13 @@ def load_controller_config(path: Path) -> ControllerConfig:
 
     controller = scenario.get("controller")
     train = scenario.get("train")
-    if not isinstance(controller, dict) or not isinstance(train, dict):
+    live = scenario.get("mode") == "live"
+    if not isinstance(controller, dict) or (not live and not isinstance(train, dict)):
         raise ValueError("Scenario requires 'controller' and 'train' objects")
 
     station_id = _nonempty(scenario.get("station_id"), "station_id")
     controller_id = _nonempty(scenario.get("controller_id"), "controller_id")
-    train_id = _nonempty(train.get("train_id"), "train.train_id")
+    train_id = None if live else _nonempty(train.get("train_id"), "train.train_id")
     target_stops = _stop_ids(controller.get("target_stop_ids"), "controller.target_stop_ids")
     transfer_seconds = controller.get("transfer_seconds")
     if type(transfer_seconds) is not int or transfer_seconds < 0:
@@ -128,7 +129,7 @@ def load_controller_config(path: Path) -> ControllerConfig:
         listen_port=_port(controller.get("listen_port"), "controller.listen_port"),
         transfer_seconds=transfer_seconds,
         target_stop_ids=target_stops,
-        train_ids=frozenset((train_id,)),
+        train_ids=frozenset() if live else frozenset((train_id,)),
         rsus=tuple(parsed_rsus),
     )
 
@@ -180,6 +181,8 @@ class ControllerRouter:
         self.control_responses: dict[str, dict[str, Any]] = {}
         self.control_history: list[dict[str, Any]] = []
         self.auto_hold = auto_hold
+        self.live_arrivals = False
+        self.live_ready = lambda: True
         self.decision_policy = decision_policy
         self.simulated_now = simulated_now
         self.clock_reader = clock_reader
@@ -264,8 +267,24 @@ class ControllerRouter:
             return {"status": "AUTO_DISABLED"}
         if not self.train_events:
             return {"status": "NO_TRAIN_EVENT"}
+        if self.live_arrivals:
+            if not self.live_ready(): return {"status":"WAITING_FOR_TWO_EXTERNAL_OBUS"}
+            now = parse_time(self._now())
+            self.expire_pending(self._now())
+            for hold in self.active_holds.values():
+                if hold["state"] == "ACTIVE" and parse_time(hold["hold_until"]) <= now:
+                    hold["state"] = "EXPIRED"
+            fresh = [m for m in self.train_events.values() if not m["payload"].get("cancelled",False) and 0 <= (now-parse_time(m["timestamp"])).total_seconds() <= self.decision_policy.max_status_age_seconds and parse_time(m["payload"]["eta"]) + timedelta(seconds=self.decision_policy.transfer_seconds) > now]
+            result = {"status":"NO_FRESH_TRAIN_EVENT"}
+            for event in sorted(fresh,key=lambda m:parse_time(m["payload"]["eta"])):
+                result = self._automatic_hold_for(event)
+                if result["status"] == "AUTO_HOLD_SENT": break
+            return result
         # Select latest event update instead of relying on dict insertion order.
         latest = max(self.train_events.values(), key=lambda msg: parse_time(msg["timestamp"]))
+        return self._automatic_hold_for(latest)
+
+    def _automatic_hold_for(self, latest):
         now = parse_time(self._now())
         if parse_time(latest["timestamp"]) > now or (
             now - parse_time(latest["timestamp"])
@@ -357,7 +376,7 @@ class ControllerRouter:
                      "target_obu_id": obu_id, "trip_id": trip_id,
                      "stop_id": bus["stop_id"], "hold_until": hold_until,
                      "response_deadline": response_deadline,
-                     "reason": "SIMULATED_TRAIN_CONNECTION_AT_RISK"})
+                     "reason": "OCR_TRAIN_CONNECTION_AT_RISK" if self.live_arrivals else "SIMULATED_TRAIN_CONNECTION_AT_RISK"})
         self.pending_holds[request_id] = request
         self._checkpoint("HOLD_PENDING_BEFORE_SEND", {"request": request})
         try:
@@ -379,7 +398,7 @@ class ControllerRouter:
             return {"status": "UNKNOWN_REQUEST", "forwarded_to": [], "failed_to": []}
         request = original["payload"]
         status = self.bus_registry.get((request["target_obu_id"], request["trip_id"]))
-        if (message.get("via_rsu_id") != status.get("via_rsu_id") or
+        if (status is None or message.get("via_rsu_id") != status.get("via_rsu_id") or
             message["sender_id"] != request["target_obu_id"] or
             payload["trip_id"] != request["trip_id"]):
             return {"status": "RESPONSE_MISMATCH", "forwarded_to": [], "failed_to": []}
@@ -499,6 +518,8 @@ class ControllerRouter:
                 return {"status": "RETROACTIVE_RELEASE", "forwarded_to": [], "failed_to": []}
             if original["type"] in ("HOLD_CANCEL", "RELEASE"):
                 active["state"] = "CANCELLED" if original["type"] == "HOLD_CANCEL" else "RELEASED"
+                if self.live_arrivals:
+                    self.auto_requested_trips.discard((active["obu_id"],active["trip_id"]))
             active["hold_until"] = actual.isoformat()
         self.pending_controls.pop(p["control_id"])
         self.control_responses[p["control_id"]] = message
@@ -525,11 +546,19 @@ class ControllerRouter:
         for rid, active in list(self.active_holds.items()):
             if active["state"] != "ACTIVE" or active["event_id"] != latest_train["payload"]["event_id"]:
                 continue
+            if self.live_arrivals and latest_train["payload"].get("cancelled"):
+                outcomes.append({"request_id":rid, **self.issue_hold_control(rid,"HOLD_CANCEL",timestamp=self._now(),reason="TRAIN_CANCELLED")})
+                continue
             old = parse_time(active["hold_until"])
             if now >= old:
                 active["state"] = "EXPIRED"
                 outcomes.append({"request_id": rid, "status": "HOLD_ALREADY_FINISHED"})
                 continue
+            if self.live_arrivals:
+                report=self.bus_registry.get((active["obu_id"],active["trip_id"]))
+                if ready == old or (report and now >= parse_time(report["payload"]["departure_time"]) and ready >= now and ready <= old):
+                    outcomes.append({"request_id":rid,"status":"UNCHANGED"})
+                    continue
             decision = assess_connection(latest_train, list(self.bus_registry.values()),
                                          self.decision_policy, now=self._now(),
                                          target_stop_ids=self.config.target_stop_ids)
@@ -690,6 +719,13 @@ class ControllerRouter:
         time = datetime.fromisoformat(message["timestamp"].replace("Z", "+00:00"))
         if key in self.bus_timestamps and time <= self.bus_timestamps[key]:
             return {"status": "STALE_UPDATE", "forwarded_to": [], "failed_to": []}
+        if self.live_arrivals:
+            if any(k[0]==key[0] and self.bus_timestamps[k]>=time for k in self.bus_registry if k!=key):
+                return {"status":"STALE_UPDATE","forwarded_to":[],"failed_to":[]}
+            for k in list(self.bus_registry):
+                if k[0]==key[0] and k!=key:
+                    self.bus_registry.pop(k)
+                    self.bus_timestamps.pop(k,None)
         previous_route = self.bus_registry.get(key, {}).get('via_rsu_id')
         self.bus_registry[key] = message
         self.bus_timestamps[key] = time
@@ -743,7 +779,7 @@ class ControllerRouter:
         payload = event["payload"]
         if payload["station_id"] != self.config.station_id:
             return {"status": "OTHER_STATION", "forwarded_to": [], "failed_to": []}
-        if payload["delay_seconds"] <= 0:
+        if payload["delay_seconds"] <= 0 and not self.live_arrivals:
             return {"status": "NO_DELAY", "forwarded_to": [], "failed_to": []}
         if event["message_id"] in self.seen_ids:
             return {"status": "DUPLICATE", "forwarded_to": [], "failed_to": []}
@@ -774,6 +810,7 @@ class ControllerRouter:
                     "transfer_seconds": self.config.transfer_seconds,
                     "target_stop_ids": stops,
                     "source_message_id": event["message_id"],
+                    **({"live_observation": True, "cancelled": payload.get("cancelled",False)} if self.live_arrivals else {}),
                 },
             )
             try:

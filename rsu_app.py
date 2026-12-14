@@ -84,6 +84,18 @@ class RSUNode:
                 return {"status": "NOT_IN_COVERAGE", "type": kind}
             event_key = (payload["train_trip_id"], payload["event_id"])
             self.train_events[event_key] = message
+            if payload.get("live_observation"):
+                # Deliver the forecast to buses known at this RSU and in coverage.
+                latest={}
+                for (obu,trip),status in self.bus_registry.items():
+                    if obu not in latest or _time(status)>_time(latest[obu]): latest[obu]=status
+                for obu,status in latest.items():
+                    if status["payload"]["stop_id"] not in coverage or obu not in self.obu_endpoints: continue
+                    forwarded=dict(message,receiver_id=obu,via_rsu_id=self.config.rsu_id)
+                    try:
+                        self.obu_sender(*self.obu_endpoints[obu],forwarded)
+                    except OSError as exc:
+                        print(f"[{self.config.rsu_id}] forecast relay to {obu} failed: {exc}",flush=True)
             result = {"status": "TRANSFER_STORED", "type": kind,
                       "stops": sorted(coverage), "eta": payload["eta"]}
         elif kind == "CAM":
@@ -263,7 +275,7 @@ class RSUNode:
         return result
 
 
-def serve(node: RSUNode, host: str, port: int, max_messages: int = 0, ready=None) -> int:
+def serve(node: RSUNode, host: str, port: int, max_messages: int = 0, ready=None, *, confirm_transfers=False) -> int:
     """Start a simple sequential local TCP server; max_messages counts accepted messages."""
     if max_messages < 0:
         raise ValueError("max_messages must be >= 0")
@@ -300,6 +312,12 @@ def serve(node: RSUNode, host: str, port: int, max_messages: int = 0, ready=None
                             continue
                         print(f"[{node.config.rsu_id}] {message['type']} from "
                               f"{message['sender_id']} -> {outcome['status']}", flush=True)
+                        if confirm_transfers and message["type"] == "TRANSFER_EVENT":
+                            receipt = f"{node.config.rsu_id} {message['message_id']} {outcome['status']}\n"
+                            try:
+                                client.sendall(receipt.encode("utf-8"))
+                            except OSError as exc:
+                                print(f"[{node.config.rsu_id}] Receipt delivery failed: {exc}", file=sys.stderr)
                         if outcome["status"] in ("OBU_DISCOVERED", "TRANSFER_STORED",
                                                  "SENT_NOT_ACKNOWLEDGED", "SIMULATED_NOT_SENT"):
                             accepted += 1
@@ -313,6 +331,8 @@ def main() -> int:
     parser.add_argument("--max-messages", type=int, default=0,
                         help="Stop after N accepted messages (0: Ctrl+C)")
     parser.add_argument("--no-forward", action="store_true", help="Print BUS_STATUS without TCP forwarding")
+    parser.add_argument("--confirm-transfers", action="store_true",
+                        help="Return a processing receipt for each controller TRANSFER_EVENT")
     args = parser.parse_args()
     if args.max_messages < 0:
         parser.error("--max-messages must be >= 0")
@@ -338,7 +358,7 @@ def main() -> int:
         node = RSUNode(rsu, config.controller_id, config.listen_host,
                        config.listen_port, sender=sender, dry_run=args.no_forward,
                        obu_endpoints=endpoints)
-        serve(node, rsu.host, rsu.port, args.max_messages)
+        serve(node, rsu.host, rsu.port, args.max_messages, confirm_transfers=args.confirm_transfers)
     except (OSError, ValueError) as exc:
         print(f"RSU error: {exc}", file=sys.stderr)
         return 1

@@ -1,0 +1,120 @@
+{
+  "scenario_id": "OEIRAS_LIVE_INFRASTRUCTURE",
+  "station_id": "OEIRAS",
+  "controller_id": "CONTROLLER",
+  "controller": {
+    "listen_host": "127.0.0.1",
+    "listen_port": 8765,
+    "transfer_seconds": 180,
+    "target_stop_ids": [
+      "OEIRAS_P4",
+      "OEIRAS_P5"
+    ],
+    "buffer_seconds": 0,
+    "max_hold_seconds": 180,
+    "transferring_passengers": 12,
+    "min_net_benefit_seconds": 1,
+    "max_status_age_seconds": 90,
+    "minimum_response_seconds": 10
+  },
+  "rsus": [
+    {
+      "rsu_id": "RSU_1",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8771,
+      "served_stop_ids": [
+        "OEIRAS_P4"
+      ]
+    },
+    {
+      "rsu_id": "RSU_2",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8772,
+      "served_stop_ids": [
+        "OEIRAS_P4",
+        "OEIRAS_P5"
+      ]
+    },
+    {
+      "rsu_id": "RSU_3",
+      "station_id": "OEIRAS",
+      "host": "127.0.0.1",
+      "port": 8773,
+      "served_stop_ids": [
+        "OEIRAS_REMOTE_STOP",
+        "OEIRAS_P5"
+      ]
+    }
+  ],
+  "obus": [
+    {
+      "obu_id": "OBU_1",
+      "its_station_id": 101,
+      "rsu_id": "RSU_1",
+      "route_id": "DEMO_BUS_A",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P4",
+      "stop_sequence": [
+        "OEIRAS_P4",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "occupancy": 10,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8781,
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_2",
+      "its_station_id": 102,
+      "rsu_id": "RSU_2",
+      "route_id": "DEMO_BUS_B",
+      "direction_id": "IST_TAGUSPARK",
+      "stop_id": "OEIRAS_P5",
+      "stop_sequence": [
+        "OEIRAS_P5",
+        "IST_TAGUSPARK"
+      ],
+      "next_stop_index": 0,
+      "occupancy": 12,
+      "can_hold": true,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 90,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8782,
+      "downstream_impact_passenger_seconds": 0
+    },
+    {
+      "obu_id": "OBU_3",
+      "its_station_id": 103,
+      "rsu_id": "RSU_3",
+      "route_id": "DEMO_OTHER",
+      "direction_id": "AWAY_FROM_CAMPUS",
+      "stop_id": "OEIRAS_REMOTE_STOP",
+      "stop_sequence": [
+        "OEIRAS_REMOTE_STOP",
+        "OTHER_TERMINAL"
+      ],
+      "next_stop_index": 0,
+      "occupancy": 8,
+      "can_hold": false,
+      "latitude": 38.68,
+      "longitude": -9.32,
+      "speed_mps": 0,
+      "heading_deg": 275,
+      "listen_host": "127.0.0.1",
+      "listen_port": 8783,
+      "downstream_impact_passenger_seconds": 0
+    }
+  ],
+  "mode": "live"
+}

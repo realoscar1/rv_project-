@@ -1,0 +1,49 @@
+<!doctype html><html lang="pt"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>MobiLink · Pista</title>
+<style>body{margin:auto;max-width:1180px;background:#eff4fa;color:#102d4b;font:16px system-ui;padding:20px}section{border:1px solid #d5e0eb;background:white;padding:18px;border-radius:12px;margin:12px 0}button,input,select{font:inherit;padding:8px;margin:4px;border:1px solid #abbdd1;border-radius:6px}button{background:#154c79;color:white;cursor:pointer}#stop{background:#b12c35}canvas{width:100%;background:#102d4b;cursor:crosshair}input{width:96px}h2{font-size:19px}#msg{font-weight:bold;color:#9b390b}a{color:#154c79}table{text-align:left}td,th{padding:5px}#status{white-space:pre-wrap}video{display:none}</style>
+<a href="/lab/">← Dashboard</a><h1>Localização na pista · 5,40 m</h1>
+<section><button id="open">Ligar webcam</button><select id="device"></select><button id="reset">Repetir referências</button><select id="selected"><option value="">Só localização</option><option>OBU_1</option><option>OBU_2</option></select><button id="start">Publicar posições</button><button id="stop">Interromper localização</button>
+<p>Usa uma câmara fixa com a pista completa visível. Coloca um quadrado vermelho na frente do carro 1 e um verde na frente do carro 2, à mesma altura. Evita outras manchas dessas cores.</p>
+<p id="msg">Liga a câmara e marca cinco pontos no eixo da pista, à altura dos marcadores.</p>
+<video id="video" muted playsinline></video><canvas id="canvas" width="960" height="360"></canvas>
+<p id="status">Sem medições</p><p>As referências são 0,00 · 1,50 · 3,30 · 5,10 · 5,40 m. Uma cruz indica uma deteção. Sem deteção inequívoca, o carro perde a posição.</p></section>
+<section><h2>Calibração de velocidade e paragem</h2><p>Regista três passagens no mesmo piso, com o mesmo PWM. Mede o tempo num troço em velocidade estabilizada e a distância percorrida entre cortar a tração e ficar parado. Usa metros e segundos.</p>
+<select id="car"><option>OBU_1</option><option>OBU_2</option></select> PWM (%) <input id="duty" type="number" min="1" max="30" step="1">
+<table><thead><tr><th>Volta</th><th>Troço (m)</th><th>Tempo (s)</th><th>Após corte (m)</th></tr></thead><tbody id="rows"></tbody></table>
+<button id="save">Validar e guardar este carro</button><button id="export">Exportar medições CSV</button><p id="profiles"></p><p id="error"></p>
+<p>As medições da câmara podem ser exportadas para conferir distâncias e tempos. As referências da imagem precisam de nova validação sempre que a câmara ou o enquadramento mudarem.</p></section>
+<script src="track_vision.js"></script><script>
+const $=id=>document.getElementById(id),video=$('video'),canvas=$('canvas'),ctx=canvas.getContext('2d',{willReadFrequently:true});
+let marks=[],stream,active=false,busy=false,session='',profiles={},log=[],last=0,loop=0;
+const lengths=[0,1.5,3.3,5.1,5.4],ids=['OBU_1','OBU_2'];
+const msg=t=>$('msg').textContent=t;
+async function api(data){let r=await fetch('/api/track',data?{method:'POST',headers:{'Content-Type':'application/json','X-MobiLink-Track':'1'},body:JSON.stringify(data)}:{cache:'no-store'});let d=await r.json();if(!r.ok)throw Error(d.error);return d}
+function stats(d){profiles=d.profiles;$('profiles').textContent=ids.map(c=>{let p=profiles[c];return c+' · '+(p?'PWM '+p.duty+'% · '+p.speed.toFixed(2)+' m/s · corte previsto aos '+p.cutoff.toFixed(2)+' m':'sem calibração')}).join(' | ')}
+function show(d){$('status').textContent=ids.map(c=>{let p=d.cars[c];return c+'   '+(p.valid?p.s.toFixed(2)+' m   ·   '+(p.speed??0).toFixed(2)+' m/s   ·   '+Object.keys(p.passages).join(' → '):'sem posição válida')}).join('\n')}
+async function stop(){active=false;msg('Publicação interrompida.');try{show(await api({action:'stop'}))}catch(e){msg(e.message)}}
+$('stop').onclick=stop;$('selected').onchange=stop;
+$('reset').onclick=async()=>{await stop();marks=[];msg('Clica no ponto 0,00 m.');};
+$('open').onclick=async()=>{try{await stop();marks=[];if(stream)stream.getTracks().forEach(t=>t.stop());let id=$('device').value;
+stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},...(id?{deviceId:{exact:id}}:{})},audio:false});video.srcObject=stream;await video.play();
+$('device').replaceChildren();for(const d of await navigator.mediaDevices.enumerateDevices())if(d.kind==='videoinput')$('device').add(new Option(d.label,d.deviceId));
+$('device').value=stream.getVideoTracks()[0].getSettings().deviceId;canvas.width=Math.min(1280,video.videoWidth);canvas.height=Math.round(canvas.width*video.videoHeight/video.videoWidth);msg('Clica no ponto 0,00 m.');
+if(loop)video.cancelVideoFrameCallback(loop);loop=video.requestVideoFrameCallback(frame)}catch(e){msg(e.message)}};
+canvas.onclick=e=>{if(active||!stream||marks.length===5)return;const b=canvas.getBoundingClientRect();marks.push([(e.clientX-b.left)*canvas.width/b.width,(e.clientY-b.top)*canvas.height/b.height]);msg(marks.length<5?'Clica em '+lengths[marks.length].toFixed(2)+' m.':project(marks,marks[0])?'Confirma as cinco posições. Depois publica.':'Referências inválidas. Repete a marcação.')};
+$('start').onclick=async()=>{if(!project(marks,marks[0]))return msg('Marca as cinco referências na ordem indicada.');try{session=crypto.randomUUID();await api({action:'start',session,selected:$('selected').value||null});active=true;log=[];msg('A publicar · '+($('selected').value||'só localização')+'. Mantém esta página visível. Para mudar de carro interrompe e volta a publicar.')}catch(e){msg(e.message)}};
+function frame(t,meta){
+ loop=video.requestVideoFrameCallback(frame);
+ if(t-last<55)return;last=t;
+ const ts=performance.timeOrigin+(meta.captureTime??meta.presentationTime??t);
+ const w=canvas.width,h=canvas.height;ctx.drawImage(video,0,0,w,h);let m=detectMarkers(ctx.getImageData(0,0,w,h).data,w,h);
+ ctx.font='bold 17px sans-serif';ctx.lineWidth=3;
+ [...marks,...m].forEach((p,i)=>{if(!p)return;let [x,y]=p;ctx.strokeStyle=ctx.fillStyle=i<marks.length?'#ffe249':'#55eaff';ctx.beginPath();ctx.moveTo(x-9,y);ctx.lineTo(x+9,y);ctx.moveTo(x,y-9);ctx.lineTo(x,y+9);ctx.stroke();ctx.fillText(i<marks.length?lengths[i]+' m':ids[i-marks.length],x+5,y-12)});
+ if(!active||busy)return;
+ busy=true;let cars={};ids.forEach((c,i)=>cars[c]=project(marks,m[i]));
+ api({action:'frame',captured_ms:ts,session,cars}).then(d=>{show(d);for(const c of ids){let p=d.cars[c];if(p.valid)log.push([Math.round(ts),c,p.s.toFixed(4),p.offset.toFixed(4),p.speed?.toFixed(4)??''])}if(log.length>50000)log.splice(0,1000)}).catch(e=>{active=false;msg('Interrompido · '+e.message)}).finally(()=>busy=false)
+}
+for(let i=0;i<3;i++){let tr=$('rows').insertRow();tr.insertCell().textContent=i+1;for(let key of ['distance','seconds','coast']){let el=document.createElement('input');el.type='number';el.step='any';el.min='0';el.id=key+i;tr.insertCell().append(el)}}
+function load(){let p=profiles[$('car').value];$('duty').value=p?.duty??'';for(let i=0;i<3;i++)for(let k of ['distance','seconds','coast'])$(k+i).value=p?.runs[i][k]??''}
+$('car').onchange=load;
+$('save').onclick=async()=>{try{if(active)await stop();let runs=[0,1,2].map(i=>Object.fromEntries(['distance','seconds','coast'].map(k=>[k,$(k+i).valueAsNumber])));stats(await api({action:'profile',car:$('car').value,duty:$('duty').valueAsNumber,runs}));$('error').textContent='Guardado. Reinicia a publicação antes do ensaio.'}catch(e){$('error').textContent=e.message}};
+$('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['timestamp_ms,obu_id,s_m,offset_m,speed_mps\n'+log.map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download='medicoes_pista.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};
+api().then(d=>{stats(d);load()}).catch(e=>msg(e.message));
+</script></html>

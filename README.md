@@ -2,6 +2,10 @@
 
 Cooperative multimodal transport coordination: Oeiras railway station to IST Taguspark. Group 2 laboratory prototype.
 
+## Physical integration branch
+
+See [PISTA.md](PISTA.md) for the two-stop test and [GUIA_REDE.md](GUIA_REDE.md) for the Raspberry Pi setup. Start with `python check_dr_lab.py` (loopback only, no GPIO). Live mode is opt-in. The legacy simulator and its limitations below still apply when started without `--live`.
+
 ## Run (Windows / macOS)
 
 Clone the main branch. Python 3.10+ is required for the backend.
