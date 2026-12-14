@@ -2,13 +2,19 @@
 
 Cooperative multimodal transport coordination: Oeiras railway station to IST Taguspark. Group 2 laboratory prototype.
 
-## Run (Windows)
+## Run (Windows / macOS)
 
-Clone the main branch. Python 3.10+ is required for the backend. Run INICIAR_SIMULADOR.bat, or:
+Clone the main branch. Python 3.10+ is required for the backend.
+
+- **Windows:** double-click `INICIAR_SIMULADOR.bat`.
+- **macOS:** double-click `INICIAR_SIMULADOR.command` in Finder. If the executable permission was lost (e.g. after extracting a ZIP), open Terminal in the project folder and run:
 
 ```bash
-python web_dashboard.py --port 0 --open-browser
+chmod +x INICIAR_SIMULADOR.command
+./INICIAR_SIMULADOR.command
 ```
+
+For external OBUs in the lab, on macOS run `./INICIAR_SIMULADOR.command --port 8080 --external-obus` from Terminal. For manual startup use `python3 web_dashboard.py --port 0 --open-browser` on macOS or `py -3 web_dashboard.py --port 0 --open-browser` on Windows.
 
 The dashboard prints its local HTTP URL and opens the Lab Operations Center at /lab/. It combines rail controls, the two-bus road, ETA predictions, network activity, HOLD decisions and reviewed camera observations. No external dependencies are required for the main application; matplotlib is optional for generating plots.
 
