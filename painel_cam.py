@@ -4,6 +4,7 @@ Um só processo (a câmara só pode ser aberta por um processo de cada vez):
   * stream ao vivo em http://<pi>:8000 (com a última leitura e o acerto do OCR)
   * foto a cada 5 s, guardada em RAM (/dev/shm) num buffer circular de 5 fotos
   * recorte + endireitamento do ecrã pelos 4 cantos (definidos clicando no stream)
+  * autofoco contínuo rápido (quando suportado), sem bloquear cada captura
   * OCR com photo_to_mobilink.read_board
   * votação: um comboio só é aceite quando 2 das 3 últimas fotos concordam
   * eventos (supressões, novas horas) só quando algo muda → eventos.jsonl
@@ -35,6 +36,7 @@ from pathlib import Path
 from threading import Condition
 
 from PIL import Image
+from camera_focus import configure_focus, capture_focused
 
 FIELDS = ("scheduled", "destination", "platform", "train", "status", "revised")
 COMPARE = ("scheduled", "destination", "platform", "train", "status")
@@ -343,6 +345,7 @@ async function poll(){
   const a=s.accuracy||{};
   document.getElementById('info').innerHTML=
    `Última foto: <b>${esc(s.captured_at||'—')}</b> · OCR: ${s.ocr_seconds??'—'} s · Quadro: <b>${esc(s.view||'—')}</b><br>`+
+   `Foco: ${esc(s.focus_mode||"—")} · Estado AF: ${esc(s.af_state||"—")} · Lente: ${esc(s.lens??"—")}<br>`+
    `Acerto (1 foto): <b>${pct(a.frame)}</b> · Acerto (votação): <b>${pct(a.consensus)}</b> · Média (1 foto): ${pct(a.frame_avg)} · Média (votação): ${pct(a.consensus_avg)}`+
    (s.error?`<br><span class="cancelled">Erro: ${esc(s.error)}</span>`:'');
   document.getElementById('rows').innerHTML=(s.consensus||[]).map(r=>
@@ -567,8 +570,12 @@ def capture_loop(app, picam2, stop):
 
         stamp = datetime.now()
         truth = fetch_truth(args.truth) if args.truth else None   # o mais perto possível da foto
-        raw = picam2.capture_image("main")
-        detected = auto.update(raw)
+        raw, metadata = capture_focused(picam2, app.focus_mode)
+        lens = metadata.get("LensPosition")
+        af_state = metadata.get("AfState")
+        with app.lock:
+            manual = app.manual
+        detected = None if manual else auto.update(raw)
         with app.lock:
             if app.manual:
                 corners = app.saved
@@ -662,6 +669,8 @@ def capture_loop(app, picam2, stop):
         with app.lock:
             app.status.update(
                 captured_at=stamp.strftime("%H:%M:%S"), ocr_seconds=ocr_seconds, view=view,
+                lens=lens, focus_mode=app.focus_mode,
+                af_state=getattr(af_state, "name", str(af_state)) if af_state is not None else None,
                 error=error, frame=rows, consensus=agreed, accuracy=accuracy,
                 events=(logged + app.status["events"])[:10],
             )
@@ -698,6 +707,10 @@ def main():
     parser.add_argument("--ev", type=float, default=-1.0,
                         help="compensação de exposição; negativo evita texto 'estourado' (-1)")
     parser.add_argument("--lens", type=float, help="foco manual (Camera Module 3), em dioptrias, ex.: 2.0")
+    parser.add_argument("--af", choices=("continuous", "each"), default="continuous",
+                        help="autofoco contínuo (padrão) ou antes de cada foto")
+    parser.add_argument("--af-speed", choices=("fast", "normal"), default="fast",
+                        help="velocidade do autofoco quando suportada (fast por defeito)")
     parser.add_argument("--send", action="store_true", help="publicar consenso de chegadas no MobiLink")
     parser.add_argument("--trip-train", help='etiqueta visível do comboio, ex.: "SUBU 18413"')
     parser.add_argument("--train-id", help="chave exata do comboio em /api/shared-schedule")
@@ -708,6 +721,8 @@ def main():
         parser.error("Use 2 <= min-votes <= votes-window <= 10")
     if not math.isfinite(args.interval) or args.interval <= 0 or args.max_photos < 1:
         parser.error("Interval and buffer size must be positive")
+    if args.lens is not None and (not math.isfinite(args.lens) or args.lens < 0):
+        parser.error("--lens must be finite and non-negative")
     if args.send and not all((args.trip_train, args.train_id, args.dashboard_url)):
         parser.error("--send requires --trip-train, --train-id and --dashboard-url")
     if args.replay_observed_at:
@@ -754,11 +769,14 @@ def main():
     picam2.start_recording(MJPEGEncoder(), FileOutput(output))
     try:
         picam2.set_controls({"ExposureValue": args.ev})
-        if args.lens is not None:
-            from libcamera import controls
-            picam2.set_controls({"AfMode": controls.AfModeEnum.Manual, "LensPosition": args.lens})
     except Exception as exc:
         logging.warning("Controlo da câmara não suportado: %s", exc)
+    try:
+        app.focus_mode = configure_focus(picam2, args.af, args.af_speed, args.lens)
+    except Exception as exc:
+        logging.warning("Configuração de foco indisponível: %s", exc)
+        app.focus_mode = "unavailable"
+    print(f"Foco: {app.focus_mode} (velocidade pedida: {args.af_speed})", flush=True)
     time.sleep(2)   # deixa a exposição estabilizar
 
     stop = threading.Event()

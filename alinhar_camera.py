@@ -302,8 +302,10 @@ class Camera:
 
     def autofocus(self):
         from libcamera import controls
-        self.cam.set_controls({"AfMode": controls.AfModeEnum.Auto})
-        self.cam.autofocus_cycle()
+        from camera_focus import configure_focus
+        configure_focus(self.cam, mode="each", speed="fast", controls=controls)
+        if not self.cam.autofocus_cycle():
+            raise RuntimeError("Autofoco não fixou; tenta novamente ou ajusta a lente manualmente.")
         lens = self.cam.capture_metadata().get("LensPosition")
         if lens is not None:
             self.set_lens(lens)        # fixa o foco encontrado (não volta a procurar)
