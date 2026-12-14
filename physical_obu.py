@@ -54,6 +54,11 @@ def run(args, drive=None):
             raise ValueError("PC dashboard is not in external OBU mode")
         if args.live != bool(data.get("live",False)):
             raise ValueError("Dashboard and OBU live/replay modes must match")
+        rate = data.get("panel_speed", 1)
+        if rate not in (1, 3) or rate != cfg.setdefault("panel_speed", rate):
+            raise ValueError("Timetable rate changed. Restart the OBU.")
+        if args.shared_schedule and departures and data.get("departures") != departures:
+            raise ValueError("Controller schedule changed. Restart the OBU.")
         departures.update(data.get("departures", {}))
         return data["now"]
 
@@ -172,7 +177,7 @@ def run(args, drive=None):
                             if occupied or not net["external_obus_ready"] or not peer_msg or not 0 <= (
                                 datetime.fromisoformat(net["simulation_clock"]) -
                                 datetime.fromisoformat(peer_msg["timestamp"])
-                            ).total_seconds() <= 3:
+                            ).total_seconds() <= 3 * cfg["panel_speed"]:
                                 route.stop("LINK")
                     try:
                         node.send_peer_status(peer["obu_id"])

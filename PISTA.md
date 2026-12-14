@@ -1,5 +1,7 @@
 # Ensaio MobiLink com duas paragens
 
+[Ensaio com o novo painel de Oeiras a 3×](PAINEL_3X.md) — usar o comando de arranque deste guia para o modo acelerado.
+
 ## Primeiro ensaio no PC, sem motores
 
 Usa Python 3.10 ou superior, fecha outras instâncias do MobiLink e abre o PowerShell na raiz do projeto.

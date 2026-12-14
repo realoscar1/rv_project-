@@ -1,5 +1,7 @@
 # MobiLink — ensaio em rede real, horários dinâmicos
 
+[Ensaio com o novo painel de Oeiras a 3×](PAINEL_3X.md) — usar o comando de arranque deste guia para o modo acelerado.
+
 Para o percurso com duas paragens, consulta também [PISTA.md](PISTA.md).
 Neste modo, o painel é a única fonte dos horários dos comboios. Não há
 comboios ou datas pré-carregadas no Controller. O ficheiro

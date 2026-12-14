@@ -38,31 +38,32 @@ class DepartureMotor:
     def evaluate(self, node, network, now, sleep=time.sleep, monotonic=time.monotonic):
         if self.final: return self.state
         cfg = node.config
+        rate = cfg.get("panel_speed", 1)
         local = stamp(node.authorized_departure)
         if self.last_clock is not None:
             elapsed = monotonic()-self.last_clock[1]
-            if abs((now-self.last_clock[0]).total_seconds()-elapsed)>3:
+            if abs((now-self.last_clock[0]).total_seconds()/rate-elapsed)>3:
                 self.inhibit('CLOCK')
                 return self.state
         self.last_clock = (now,monotonic())
         if now < local:
             self.state = 'WAIT_HOLD' if node.active_request_id else 'WAIT_DEPARTURE'
             return self.state
-        if (now-local).total_seconds()>6:
+        if (now-local).total_seconds()/rate>6:
             self.inhibit('MISSED_DEPARTURE')
             return self.state
         if not network or network.get('live') is not True or not network.get('external_obus_ready'):
             self.inhibit('NETWORK')
             return self.state
         pc = stamp(network['simulation_clock'])
-        if abs((pc-now).total_seconds())>2 or pc<local:
+        if abs((pc-now).total_seconds()/rate)>2 or pc<local:
             self.inhibit('CLOCK')
             return self.state
         buses = network.get('buses',[])
         bus = next((b for b in buses if b['obu_id']==cfg['obu_id']),None)
         if len(buses)!=2 or not bus or any(not b.get('registered') or
-                not 0 <= (pc-stamp(b['reported_at'])).total_seconds() <= 8 or
-                not any(p['obu_id']!=b['obu_id'] and 0 <= (pc-stamp(p['timestamp'])).total_seconds()<=8
+                not 0 <= (pc-stamp(b['reported_at'])).total_seconds()/rate <= 8 or
+                not any(p['obu_id']!=b['obu_id'] and 0 <= (pc-stamp(p['timestamp'])).total_seconds()/rate<=8
                         for p in b.get('peer_observations',[])) for b in buses):
             self.inhibit('V2V')
         elif self.mode == 'hardware' and self.route is not None and any(
@@ -76,7 +77,7 @@ class DepartureMotor:
         elif not any((not node.active_request_id or not self.hold_event or self.hold_event == e['event_id'])
                      and self.received.get(e['event_id'])==(e['message_id'],False)
                      and node.rsu_id in e['confirmed'] and not e['cancelled']
-                     and -5 <= (pc-stamp(e['observed_at'])).total_seconds()<=45
+                     and -5 <= (pc-stamp(e['observed_at'])).total_seconds()/rate<=45
                      and stamp(e['eta'])<=pc
                      for e in network.get('ocr_evidence',[])):
             self.inhibit('OCR')

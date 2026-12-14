@@ -1,5 +1,7 @@
 # MobiLink — Vehicular Networks / RV
 
+[Ensaio com o novo painel de Oeiras a 3×](PAINEL_3X.md) — usar o comando de arranque deste guia para o modo acelerado.
+
 Cooperative multimodal transport coordination: Oeiras railway station to IST Taguspark. Group 2 laboratory prototype.
 
 ## Physical integration branch

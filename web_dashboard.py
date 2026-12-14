@@ -76,7 +76,7 @@ class DashboardRouter(ControllerRouter):
 
 class Lab:
     def __init__(self, mode: str = 'approved', *, scenario_path=SCENARIO,
-                 initial_clock=None, external_obus=False, remote_rsus=False, live=False):
+                 initial_clock=None, external_obus=False, remote_rsus=False, live=False, live_clock=None):
         if mode not in ('approved', 'lost-response', 'rejected', 'silent'):
             raise ValueError('Invalid scenario mode')
         self.mode = mode
@@ -94,7 +94,7 @@ class Lab:
         self.work = tempfile.TemporaryDirectory(prefix='mobilink-interactive-')
         self.clock = SimulationClock(Path(self.work.name) / 'clock.json')
         self.clock.set(initial_clock or iso('08:12:50'))
-        if live: self.clock = WallClock()
+        if live: self.clock = live_clock or WallClock()
         scenario = json.loads(Path(scenario_path).read_text(encoding='utf-8'))
         self.train_messages = [] if live else build_denm_events(scenario)
         orig = load_controller_config(Path(scenario_path))
@@ -374,7 +374,9 @@ class PanelTCP:
         self.live = live
         self.departures = {}
         self.lab = Lab('approved', scenario_path=ROOT / 'config/infrastructure_oeiras.json' if live else PANEL_SCENARIO,
-                       initial_clock='2026-12-02T08:48:00+00:00', external_obus=external_obus, remote_rsus=remote_rsus, live=live)
+                       initial_clock='2026-12-02T08:48:00+00:00', external_obus=external_obus, remote_rsus=remote_rsus, live=live,
+                       live_clock=rail.clock if live else None)
+        self.speed = rail.clock.speed if live else 1
         self.lab.router.config = replace(self.lab.router.config,
             train_ids=frozenset(t['train_id'] for t in rail.dataset()['trains']))
         self.last_dispatch = None
@@ -385,6 +387,7 @@ class PanelTCP:
         if external_obus:
             self.lab.router.live_ready = self.external_ready
             self.lab.router.decision_policy = replace(self.lab.router.decision_policy,
+                    max_status_age_seconds=self.lab.router.decision_policy.max_status_age_seconds * self.speed,
                     allow_unquantified_protection=allow_unquantified)
             self.lab.log('PANEL_BRIDGE','PANEL_V6','LAB','Waiting for two external OBU reports', 'info')
             return
@@ -416,10 +419,10 @@ class PanelTCP:
         now = datetime.fromisoformat(self.lab.clock.now())
         for key, config in self.lab.external_bus_configs.items():
             message = self.bus_report(key, config)
-            if not message or not 0 <= (now-datetime.fromisoformat(message['timestamp'])).total_seconds() <= (6 if self.live else 300):
+            if not message or not 0 <= (now-datetime.fromisoformat(message['timestamp'])).total_seconds() <= (6*self.speed if self.live else 300):
                 return False
             peer = 'OBU_2' if key == 'OBU_1' else 'OBU_1'
-            if not any(x['obu_id']==peer and 0 <= (now-datetime.fromisoformat(x['timestamp'])).total_seconds() <= (6 if self.live else 300)
+            if not any(x['obu_id']==peer and 0 <= (now-datetime.fromisoformat(x['timestamp'])).total_seconds() <= (6*self.speed if self.live else 300)
                        for x in message['payload'].get('peer_observations', [])):
                 return False
         return True
@@ -444,7 +447,7 @@ class PanelTCP:
                 'authorized_departure':hold['hold_until'] if hold else (previous['hold_until'] if previous else p.get('departure_time')),
                 'hold_state':'ACTIVE' if hold else ('UNKNOWN' if uncertain or not msg else 'NONE'),
                 'rsu_id':msg.get('via_rsu_id') if msg else config['rsu_id'],
-                'registered':bool(msg) and (not self.live or (datetime.fromisoformat(self.lab.clock.now())-datetime.fromisoformat(msg['timestamp'])).total_seconds() <= 6),'service_status':p.get('service_status'),'peer_observations':p.get('peer_observations',[]),
+                'registered':bool(msg) and (not self.live or (datetime.fromisoformat(self.lab.clock.now())-datetime.fromisoformat(msg['timestamp'])).total_seconds() <= 6*self.speed),'service_status':p.get('service_status'),'peer_observations':p.get('peer_observations',[]),
                 'predicted_stop_arrival':p.get('predicted_stop_arrival')})
         return buses
 
@@ -452,7 +455,7 @@ class PanelTCP:
         lab = self.lab
         active = [dict(x) for x in list(lab.router.active_holds.values())]
         return {
-            'simulation_clock':lab.clock.now(),
+            'simulation_clock':lab.clock.now(), 'panel_speed':self.speed,
             'live':self.live,
             'ocr_evidence':list(self.ocr_evidence.values())[-50:],
             'mode':'TCP_JSON_EXTERNAL_OBUS' if self.external_obus else 'TCP_JSON_LOCAL_SIMULATION',
@@ -691,10 +694,31 @@ class Handler(BaseHTTPRequestHandler):
         elif route == '/api/obu/clock':
             if not PANEL_TCP or not PANEL_TCP.external_obus:
                 return self.respond({'ok':False,'error':'Start dashboard with --external-obus'},503)
-            return self.respond({'ok':True,'now':PANEL_TCP.lab.clock.now(),'mode':'EXTERNAL_OBUS','live':PANEL_TCP.live,'departures':PANEL_TCP.departures})
+            return self.respond({'ok':True,'now':PANEL_TCP.lab.clock.now(),'mode':'EXTERNAL_OBUS','live':PANEL_TCP.live,'panel_speed':PANEL_TCP.speed,'session':PANEL_TCP.lab.clock.origin.isoformat() if PANEL_TCP.live else None,'departures':PANEL_TCP.departures})
         elif route == '/api/rail/network':
             return self.respond({'ok':True,'network':PANEL_TCP.snapshot() if PANEL_TCP else None})
+        elif route.startswith('/painel/'):
+            from mimetypes import guess_type
+            name = route.removeprefix('/painel/') or 'index.html'
+            if name not in {'index.html','app.js','style.css'}:
+                return self.respond({'error':'Not found'},404)
+            blob = (ROOT / 'painel' / name).read_bytes()
+            if name == 'index.html' and PANEL_TCP and PANEL_TCP.live:
+                blob = blob.replace(b'<body>', b'<body data-controller="live">')
+            self.send_response(200)
+            self.send_header('Content-Type',guess_type(name)[0] or 'application/octet-stream')
+            self.send_header('Content-Length',str(len(blob)))
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+            self.wfile.write(blob)
+            return
         elif route.startswith('/painel-v6/'):
+            if PANEL_TCP and PANEL_TCP.live and PANEL_TCP.speed == 3 and route in (
+                    '/painel-v6/', '/painel-v6/index.html', '/painel-v6/live.html'):
+                self.send_response(302)
+                self.send_header('Location', '/painel/')
+                self.end_headers()
+                return
             # Allowlists: no arbitrary filesystem traversal or remote files.
             from mimetypes import guess_type
             name=route.removeprefix('/painel-v6/') or 'index.html'
@@ -868,10 +892,13 @@ def main():
                         help='Use separate Pi RSUs via SSH on ports 8771-8773; listen on controller port 8765')
     parser.add_argument('--first-departure-in', type=int, help='Seconds from server start to P4 departure')
     parser.add_argument('--interval', type=int, default=300, help='Seconds between OBU departures')
+    parser.add_argument('--panel-speed', type=int, choices=(1,3), default=1, help='Timetable rate. Departure offsets and interval are timetable seconds')
     parser.add_argument('--live',action='store_true',help='Wall clock and dynamically discovered train services from OCR')
     args = parser.parse_args()
     if args.live and not args.external_obus: parser.error('--live requires --external-obus')
-    if args.live: RAIL=LiveRail()
+    if not args.live and args.panel_speed != 1:
+        parser.error("--panel-speed 3 requires --live")
+    if args.live: RAIL=LiveRail(speed=args.panel_speed)
     if args.remote_rsus and not args.external_obus:
         parser.error('--remote-rsus requires --external-obus')
     LAB = None if args.live else Lab()
@@ -879,7 +906,7 @@ def main():
     if args.first_departure_in is not None:
         if not args.live or args.first_departure_in < 15 or args.interval < 1:
             parser.error('Shared timetable requires --live, lead >=15 and interval >=1')
-        now = datetime.now().astimezone()
+        now = datetime.fromisoformat(RAIL.clock.now())
         PANEL_TCP.departures = {
             f'OBU_{i+1}': (now + timedelta(seconds=args.first_departure_in+i*args.interval)).isoformat()
             for i in range(2)
@@ -888,7 +915,7 @@ def main():
         port = server.server_address[1]
         url = f'http://127.0.0.1:{port}/lab/'
         print(f'\nMobiLink VISUAL Oeiras Hybrid / Phase 12 TCP bridge: {url}\n' +
-              ('Live OCR, actual clock, operator-supplied bus ETA estimates.\n' if args.live else 'Uses real local Python/TCP Phase 9 nodes; simulated times, trains and buses.\n') +
+              (f'Live OCR, timetable x{args.panel_speed}, panel http://127.0.0.1:{port}/painel/.\n' if args.live else 'Uses real local Python/TCP Phase 9 nodes; simulated times, trains and buses.\n') +
               'Press Ctrl+C to close.\n', flush=True)
         if args.open_browser:
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()

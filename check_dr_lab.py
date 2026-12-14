@@ -3,11 +3,15 @@ from datetime import datetime, timedelta
 import subprocess
 import sys
 import time
+import argparse
 
 from check_external_obus import BASE, get, wait_for
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--panel-speed", type=int, choices=(1,3), default=1)
+    rate = parser.parse_args().panel_speed
     processes = []
 
     def launch(*args):
@@ -20,10 +24,11 @@ def main():
 
     try:
         launch("web_dashboard.py", "--port", "18080", "--external-obus", "--live",
-               "--first-departure-in", "16", "--interval", "3")
+               "--panel-speed", str(rate), "--first-departure-in", str(16*rate), "--interval", str(3*rate))
         wait_for(lambda: get("/api/obu/clock")["ok"])
+        start = time.monotonic()
         times = get("/api/obu/clock")["departures"]
-        assert (datetime.fromisoformat(times["OBU_2"])-datetime.fromisoformat(times["OBU_1"])).total_seconds() == 3
+        assert (datetime.fromisoformat(times["OBU_2"])-datetime.fromisoformat(times["OBU_1"])).total_seconds() == 3*rate
         for i in (1, 2):
             peer = launch("physical_obu.py", "--live", "--obu", f"OBU_{i}", "--arrival-min", "0",
                           "--shared-schedule", "--dashboard-url", BASE, "--peer-host", "127.0.0.1",
@@ -37,11 +42,20 @@ def main():
                            scheduled_hhmm=hhmm, eta_hhmm=hhmm, status="scheduled", observed_at=now.isoformat())
         assert get("/api/rail/live-observation", observation)["delivery"]["controller_processed"]
         seen = {"OBU_1": set(), "OBU_2": set()}
+        dwell = {}
         deadline = time.monotonic()+35
         while time.monotonic() < deadline:
             buses = snapshot()["buses"]
             for bus in buses:
-                seen[bus["obu_id"]].add(bus["tracking"]["phase"])
+                phase = bus["tracking"]["phase"]
+                key = bus["obu_id"]
+                if phase == "AT_P5":
+                    dwell.setdefault(key, time.monotonic())
+                if phase == "TO_END":
+                    assert time.monotonic()-dwell[key] >= 1.25, "Dwell accelerated"
+                if phase == "TO_P5" and key == "OBU_1" and phase not in seen[key]:
+                    assert 14 < time.monotonic()-start < 19
+                seen[key].add(phase)
             if all("ROUTE_CUTOFF" in phases for phases in seen.values()):
                 break
             time.sleep(.15)

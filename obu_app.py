@@ -167,7 +167,7 @@ class OBUNode:
             return False
         if self.config["service_status"] == "AT_STOP" and self.config["speed_mps"] != 0:
             return False
-        return any(0 <= (now-moment(peer["timestamp"])).total_seconds() <= 6
+        return any(0 <= (now-moment(peer["timestamp"])).total_seconds() <= 6*self.config.get("panel_speed", 1)
                    for peer in self.peer_registry.values())
 
     def process(self, request: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:

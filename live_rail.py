@@ -1,4 +1,5 @@
 """Arrival board observations, no preloaded timetable. Local station wall time."""
+import time
 import hashlib
 import re
 from datetime import datetime, timedelta
@@ -7,15 +8,30 @@ from copy import deepcopy
 from protocol import make_message
 
 class WallClock:
+    """One timetable per controller process. Hardware uses monotonic real seconds."""
+    def __init__(self, speed=1):
+        if speed not in (1, 3):
+            raise ValueError("Invalid timetable speed")
+        self.speed = speed
+        self.origin = datetime.now().astimezone()
+        self.start = time.monotonic()
+
     def now(self):
-        return datetime.now().astimezone().isoformat()
+        elapsed = (time.monotonic() - self.start) * self.speed
+        return (self.origin + timedelta(seconds=elapsed)).isoformat()
+
+    def capture_time(self, stamp):
+        # The Pi sends a wall timestamp, including the time spent on OCR.
+        return self.origin + (stamp - self.origin) * self.speed
+
+
     def advance(self, seconds):
         return self.now()
 
 class LiveRail:
-    def __init__(self, station_id="OEIRAS"):
+    def __init__(self, station_id="OEIRAS", speed=1):
         self.station_id = station_id
-        self.clock = WallClock()
+        self.clock = WallClock(speed)
         self.lock = RLock()
         self.trains = {}
 
@@ -24,7 +40,7 @@ class LiveRail:
         with self.lock:
             trains = deepcopy(list(self.trains.values()))
         for t in trains:
-            t['stale'] = (now-datetime.fromisoformat(t['observed_at'])).total_seconds() > 90
+            t['stale'] = (now-datetime.fromisoformat(t['observed_at'])).total_seconds() > 90 * self.clock.speed
         return dict(station_id=self.station_id, service_date=now.date().isoformat(),
                     simulation_clock=now.isoformat(), mode="LIVE_OCR", trains=sorted(trains,key=lambda t:t['expected_arrival']))
 
@@ -48,7 +64,10 @@ class LiveRail:
         train,origin=label('train_label'),label('origin')
         if not isinstance(data.get('observed_at'),str): raise ValueError('Missing observation timestamp')
         observed=datetime.fromisoformat(data['observed_at'])
-        if observed.tzinfo is None or not -5 <= (now-observed).total_seconds() <= 90:
+        if observed.tzinfo is None:
+            raise ValueError("Observation timezone required")
+        observed = self.clock.capture_time(observed)
+        if not -5 <= (now-observed).total_seconds()/self.clock.speed <= 90:
             raise ValueError('Observation time invalid/stale; synchronize clocks')
         scheduled=hhmm('scheduled_hhmm')
         status=data.get('status')

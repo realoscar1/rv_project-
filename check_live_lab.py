@@ -1,4 +1,5 @@
 """Loopback: actual separate controller/RSUs/OBUs, live clock, OCR consensus rows."""
+import argparse
 from check_split_lab import wait_until, network, listening, BASE, ROOT
 from painel_cam import LiveDenmSender, consensus, ocr_rows
 from photo_to_mobilink import read_board
@@ -10,12 +11,15 @@ import subprocess,sys,time,json
 from urllib.request import urlopen
 
 def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--panel-speed',choices=('1','3'),default='1')
+    speed=parser.parse_args().panel_speed
     processes=[]
     def start(*args):
         p=subprocess.Popen([sys.executable,'-u',*args],cwd=ROOT)
         processes.append(p)
     try:
-        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus')
+        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus','--panel-speed',speed)
         wait_until(lambda:network()['registered_buses']==0)
         for i in range(1,4):
             start('rsu_app.py','--rsu',f'RSU_{i}','--confirm-transfers','--scenario','config/infrastructure_oeiras.json')
@@ -24,7 +28,7 @@ def main():
             start('physical_obu.py','--live','--obu',f'OBU_{i}','--peer-host','127.0.0.1',
                   '--dashboard-url',BASE,'--arrival-min',str(4 if i==1 else 9),'--occupancy','10')
         wait_until(lambda:network()['external_obus_ready'])
-        now=datetime.now().astimezone()
+        now=datetime.fromisoformat(network()['simulation_clock'])
         at=lambda m:(now+timedelta(minutes=m)).strftime('%H:%M')
         sender=LiveDenmSender(SimpleNamespace(dashboard_url=BASE,station_id='OEIRAS',min_votes=2))
         def observe(label,origin,delay,scheduled=1):
