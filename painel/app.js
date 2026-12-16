@@ -157,6 +157,54 @@ const fmt = ms => {
 const shortName = name => SHORT_NAMES[name] || name.toUpperCase();
 
 
+// Recálculo a partir de T: atualizar o browser não sorteia novos serviços.
+// As chegadas secundárias ficam antes de T ou depois das duas partidas.
+function timetable(now) {
+    const elapsed = (now - reference) / minute;
+    const rows = [];
+    function add(id, offset, delay = 0, cancelled = false) {
+        const scheduled = reference + offset * minute;
+        const expected = scheduled + delay * minute;
+        // A câmara precisa de poder renovar a leitura nas duas partidas.
+        const until = id === 0 && linked && currentView === "arrivals"
+            ? reference + 14 * minute : expected;
+        if (now >= until) return;
+        let text = "Horário CP", cls = "";
+        if (cancelled) {
+            text = "Suprimido";
+            cls = "cancelled";
+        } else if (delay) {
+            text = "NOVA HORA: " + fmt(expected);
+            cls = "delayed";
+        } else if (expected > now && expected - now <= 2 * minute) {
+            text = currentView === "arrivals" ? "A chegar" : "Em embarque";
+            cls = "boarding";
+        }
+        rows.push({id, scheduled, text, cls});
+    }
+
+    add(-2, -4);
+    add(-1, -2, 0, true);
+    add(0, 0, Number(scenario.value));
+    // Um serviço a cada 3 min. A previsão é revista antes da chegada;
+    // os suprimidos saem à hora programada, os atrasados à nova hora.
+    const start = Math.max(0, Math.floor((elapsed - 15 - 6) / 3));
+    for (let n = start; rows.length < ROWS; n++) {
+        const offset = 15 + 3 * n;
+        const left = offset - elapsed;
+        const pattern = n % 6;
+        let delay = 0;
+        if (pattern === 0) delay = left > 14 ? 3 : left > 8 ? 5 : 6;
+        if (pattern === 2 && left <= 24) delay = left > 17 ? 2 : 4;
+        if (pattern === 4 && left <= 20) delay = left > 15 ? 3 : 5;
+        add(n + 1, offset, delay, pattern === 1 || (pattern === 5 && left <= 21));
+    }
+    return rows;
+}
+
+let previousIds = [];
+// ---------------- Renderização ----------------
+
 // ---------------- Renderização ----------------
 
 function updateClock() {
@@ -186,24 +234,26 @@ function render() {
     document.getElementById("dest-header").textContent =
         currentView === "departures" ? "DESTINO" : "ORIGEM";
 
-    // Keep the experiment in row 1. Other services start after both bus
-    // departures and the maximum HOLD (T+13), even across midnight.
     const services = stations[stationName].filter(([place]) => place !== stationName);
-    document.getElementById("train-list").innerHTML = Array.from({length: ROWS}, (_, i) => {
-        const [place, type, line] = services[i % services.length];
+    const rows = timetable(simNow());
+    const ids = rows.map(row => row.id);
+    document.getElementById("train-list").innerHTML = rows.map(({id, scheduled, text, cls}, i) => {
+        const index = (id % services.length + services.length) % services.length;
+        const [place, type, line] = services[index];
         const service = TRAIN_TYPES[type];
-        const scheduled = reference + (i === 0 ? 0 : 10 + 5 * i) * minute;
-        const delay = i === 0 ? Number(scenario.value) : 0;
-        const observation = delay ? "NOVA HORA: " + fmt(scheduled + delay * minute) : "Horário CP";
+        const number = service.min + (id % 100 + 100) % 100;
+        const old = previousIds.indexOf(id);
+        const animation = !previousIds.length ? "" : old < 0 ? "enter" : old > i ? "shift-up" : "";
         return `
-            <tr>
+            <tr class="${animation}">
                 <td class="time">${fmt(scheduled)}</td>
                 <td class="dest">${shortName(place)}</td>
                 <td class="line">${line}</td>
-                <td class="train">${service.code} ${service.min + i}</td>
-                <td class="obs ${delay ? "delayed" : ""}">${observation}</td>
+                <td class="train">${service.code} ${number}</td>
+                <td class="obs ${cls}">${text}</td>
             </tr>`;
     }).join("");
+    previousIds = ids;
 
     updateClock();
 }
