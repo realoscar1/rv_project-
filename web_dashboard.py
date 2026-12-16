@@ -700,7 +700,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route.startswith('/painel/'):
             from mimetypes import guess_type
             name = route.removeprefix('/painel/') or 'index.html'
-            if name not in {'index.html','app.js','style.css'}:
+            if name not in {'index.html','app.js','style.css','autocarros.html'}:
                 return self.respond({'error':'Not found'},404)
             blob = (ROOT / 'painel' / name).read_bytes()
             if name == 'index.html' and PANEL_TCP and PANEL_TCP.live:

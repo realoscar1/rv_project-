@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oeiras · Partidas de autocarros</title>
+<link rel="stylesheet" href="style.css">
+<style>
+body{justify-content:center;--header-blue:#006961;--title-blue:#00554f;--screen-bg:#071b30}
+.title-bar{padding:1.6cqw 2cqw;grid-template-columns:1fr auto 1fr}
+.brand-text{font-size:2cqw;color:var(--title-blue)}
+.brand-text small{font-size:1.3cqw;color:#34536a}
+#board-title{font-size:3cqw}
+#clock{font-size:2.6cqw}
+.bus{width:3.1cqw;height:3.5cqw;background:var(--title-blue);border-radius:.6cqw;position:relative}
+.bus:before,.bus:after{content:"";position:absolute;background:white}
+.bus:before{inset:.65cqw .35cqw 1.25cqw;border-radius:.2cqw}
+.bus:after{width:.42cqw;height:.42cqw;bottom:.4cqw;left:.42cqw;border-radius:50%;box-shadow:1.85cqw 0 white,-.08cqw .72cqw var(--title-blue),1.93cqw .72cqw var(--title-blue)}
+.board thead th{padding:1cqw 1.4cqw;font-size:1.65cqw;text-transform:uppercase}
+.board tbody td{font-size:2.5cqw;padding:2.7cqw 1.4cqw;font-variant-numeric:tabular-nums}
+tbody tr:nth-child(even){background:#102943}
+.board tbody td:first-child,.board tbody td:nth-child(4){color:var(--line-yellow);font-size:3.15cqw}
+.board tbody td:last-child{font-size:2.1cqw;color:#a6c5dc}
+.board tbody td[data-tone=ok]{color:var(--obs-green)}
+.board tbody td[data-tone=wait]{color:#ffbe64}
+.board tbody td[data-tone=alert]{color:#ff9999}
+footer{padding:1cqw 1.4cqw;background:#004d49;font-size:1.65cqw;display:flex;justify-content:space-between}
+@media(max-width:650px){body{padding:0}.monitor{width:100%;padding:0}}
+</style>
+</head>
+<body>
+<main class="monitor">
+<section class="screen">
+<header class="title-bar">
+<div class="brand"><span class="bus"></span><span class="brand-text">Oeiras<small>Autocarros</small></span></div>
+<h1 id="board-title">PARTIDAS / DEPARTURES</h1>
+<time id="clock">--:--:--</time>
+</header>
+<table class="board">
+<colgroup><col style="width:15%"><col style="width:26%"><col style="width:16%"><col style="width:17%"><col style="width:26%"></colgroup>
+<thead><tr><th>Serviço</th><th>Destino</th><th>Programada</th><th>Autorizada</th><th>Estado</th></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<footer><span>MobiLink · Oeiras → IST Taguspark</span><span id="status" role="status">A ligar…</span></footer>
+</section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const hhmm = iso => iso ? iso.slice(11,16) : "—";
+
+function state(bus) {
+    if (!bus?.registered) return ["Sem atualização", ""];
+    const motion = bus.motion || "";
+    const phase = bus.tracking?.phase || "";
+    if (motion.includes("BLOCKED") || motion.includes("INTERRUPTED")) return ["Bloqueado", "alert"];
+    if (phase.startsWith("ROUTE_") && phase !== "ROUTE_CUTOFF") return ["Interrompido", "alert"];
+    if (bus.pending_control || bus.hold_state === "UNKNOWN") return ["A confirmar", "wait"];
+    if (bus.hold_state === "ACTIVE") {
+        const mins = (Date.parse(bus.authorized_departure) - Date.parse(bus.departure)) / 60000;
+        return [mins > 0 ? "Em espera +"+mins+" min" : "Em espera", "wait"];
+    }
+    if (motion.startsWith("DRY")) return ["Simulação", ""];
+    if (motion === "OFF") return ["Motor desligado", ""];
+    if (phase === "ROUTE_CUTOFF") return ["Fim do percurso", ""];
+    if (phase === "AT_P5") return ["Na paragem P5", "ok"];
+    if (phase === "TO_P5" || phase === "TO_END") return ["Em percurso", "ok"];
+    return ["Na paragem", "ok"];
+}
+
+async function read(path) {
+    const reply = await fetch(path, {cache:"no-store", signal:AbortSignal.timeout(3000)});
+    if (!reply.ok) throw Error();
+    return reply.json();
+}
+
+async function refresh() {
+    try {
+        const [clock, {network}] = await Promise.all([read("/api/obu/clock"), read("/api/rail/network")]);
+        if (!clock.live || !network?.live) throw Error();
+        const rows = ["OBU_1","OBU_2"].map(id => {
+            const scheduled = clock.departures[id];
+            const bus = network.buses.find(b => b.obu_id === id && b.departure === scheduled);
+            const [label,tone] = state(bus);
+            const authorized = bus?.registered && !bus.pending_control && bus.hold_state !== "UNKNOWN";
+            const row = document.createElement("tr");
+            for (const value of [id.replace("_"," "), "IST Taguspark", hhmm(scheduled),
+                    authorized ? hhmm(bus.authorized_departure) : "—", label]) {
+                row.insertCell().textContent = value;
+            }
+            row.lastElementChild.dataset.tone = tone;
+            return row;
+        });
+        byId("rows").replaceChildren(...rows);
+        byId("clock").textContent = clock.now.slice(11,19);
+        byId("status").textContent = "Relógio do painel ×" + clock.panel_speed;
+    } catch {
+        byId("rows").replaceChildren();
+        byId("clock").textContent = "--:--:--";
+        byId("status").textContent = "Sem ligação ao Controller · A tentar novamente…";
+    } finally { setTimeout(refresh,1000); }
+}
+refresh();
+</script>
+</body>
+</html>
