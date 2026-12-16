@@ -165,11 +165,11 @@ function timetable(now) {
     function add(id, offset, delay = 0, cancelled = false) {
         const scheduled = reference + offset * minute;
         const expected = scheduled + delay * minute;
-        // A câmara precisa de poder renovar a leitura nas duas partidas.
-        const until = id === 0 && linked && currentView === "arrivals"
-            ? reference + 14 * minute : expected;
+        // Painel normal: cada comboio sai à sua hora (suprimidos à hora programada,
+        // atrasados à nova hora). Sem exceções para o comboio da experiência.
+        const until = cancelled ? scheduled : expected;
         if (now >= until) return;
-        let text = "Horário CP", cls = "";
+        let text = "", cls = "";                 // sem novidade: observação vazia, como nos painéis reais
         if (cancelled) {
             text = "Suprimido";
             cls = "cancelled";
@@ -180,9 +180,8 @@ function timetable(now) {
             text = currentView === "arrivals" ? "A chegar" : "Em embarque";
             cls = "boarding";
         }
-        // Último minuto antes da hora efetiva: hora e destino piscam.
-        // O comboio da experiência (id 0) não pisca no modo ligado, para não perturbar o OCR.
-        const blink = !cancelled && expected > now && expected - now <= minute && !(linked && id === 0);
+        // Último minuto antes da hora efetiva: hora e destino piscam (todos os comboios).
+        const blink = !cancelled && expected > now && expected - now <= minute;
         rows.push({id, scheduled, text, cls, blink});
     }
 
