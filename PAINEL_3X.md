@@ -32,7 +32,7 @@ python3 painel_cam.py --live --send --interval 5 --station-id OEIRAS --dashboard
 
 ## Verificação
 
-T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simulados. A 3×, T ocorre após 100–120 s reais. A partida programada da OBU 1 é T+5 e a da OBU 2 é T+10, independentemente do cenário. Não uses os antigos parâmetros de partida ou intervalo. O painel deduz T da primeira partida programada, não da autorizada. Mantém uma única linha visível até ao fim para permitir leituras recentes nas duas partidas. Só a câmara transmite o serviço e a previsão ao Controller.
+T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simulados. A 3×, T ocorre após 100–120 s reais. A partida programada da OBU 1 é T+5 e a da OBU 2 é T+10, independentemente do cenário. Não uses os antigos parâmetros de partida ou intervalo. O painel deduz T da primeira partida programada, não da autorizada. Em Oeiras, a primeira linha (SUBU 19000, Cais do Sodré) mantém-se visível até ao fim e é a única que recebe o atraso do cenário. As outras sete origens simuladas têm horários fixos de T+15 a T+45, de cinco em cinco minutos. Podem aparecer no OCR, mas ficam fora da janela das duas partidas. Só a câmara transmite o serviço e a previsão ao Controller.
 
 | Cenário | ETA | Passageiros prontos | Decisão esperada com os valores de laboratório |
 |---|---|---|---|

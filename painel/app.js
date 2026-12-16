@@ -119,11 +119,13 @@ const stations = {
     // ---- Oeiras (Linha de Cascais) ----
     "Oeiras": [
         ["Cais do Sodré", "Urbano Cascais", "1"],
-        ["Cais do Sodré", "Urbano Cascais", "3"],
-        ["Cais do Sodré", "Urbano Cascais", "1"],
         ["Cascais", "Urbano Cascais", "2"],
-        ["Cascais", "Urbano Cascais", "2"],
-        ["São Pedro do Estoril", "Urbano Cascais", "2"]
+        ["Algés", "Urbano Cascais", "3"],
+        ["São Pedro do Estoril", "Urbano Cascais", "2"],
+        ["Paço de Arcos", "Urbano Cascais", "1"],
+        ["Estoril", "Urbano Cascais", "2"],
+        ["Caxias", "Urbano Cascais", "3"],
+        ["Carcavelos", "Urbano Cascais", "2"]
     ],
     "Algés": cascais(["1", "2"]),
     "Cruz Quebrada": cascais(["1", "2"]),
@@ -184,20 +186,24 @@ function render() {
     document.getElementById("dest-header").textContent =
         currentView === "departures" ? "DESTINO" : "ORIGEM";
 
-    // A single service stays readable through both departures so that the
-    // normal OCR freshness and receipt checks still apply to each bus.
-    const [place, type, line] = stations[stationName][0];
-    const service = TRAIN_TYPES[type];
-    const delay = Number(scenario.value);
-    const observation = delay ? "NOVA HORA: " + fmt(reference + delay * minute) : "Horário CP";
-    document.getElementById("train-list").innerHTML = `
-        <tr>
-            <td class="time">${fmt(reference)}</td>
-            <td class="dest">${shortName(place)}</td>
-            <td class="line">${line}</td>
-            <td class="train">${service.code} ${service.min}</td>
-            <td class="obs ${delay ? "delayed" : ""}">${observation}</td>
-        </tr>` + '<tr class="empty"><td colspan="5"></td></tr>'.repeat(ROWS - 1);
+    // Keep the experiment in row 1. Other services start after both bus
+    // departures and the maximum HOLD (T+13), even across midnight.
+    const services = stations[stationName].filter(([place]) => place !== stationName);
+    document.getElementById("train-list").innerHTML = Array.from({length: ROWS}, (_, i) => {
+        const [place, type, line] = services[i % services.length];
+        const service = TRAIN_TYPES[type];
+        const scheduled = reference + (i === 0 ? 0 : 10 + 5 * i) * minute;
+        const delay = i === 0 ? Number(scenario.value) : 0;
+        const observation = delay ? "NOVA HORA: " + fmt(scheduled + delay * minute) : "Horário CP";
+        return `
+            <tr>
+                <td class="time">${fmt(scheduled)}</td>
+                <td class="dest">${shortName(place)}</td>
+                <td class="line">${line}</td>
+                <td class="train">${service.code} ${service.min + i}</td>
+                <td class="obs ${delay ? "delayed" : ""}">${observation}</td>
+            </tr>`;
+    }).join("");
 
     updateClock();
 }
