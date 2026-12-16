@@ -11,34 +11,26 @@ const linked = document.body.dataset.controller === "live";
 let SPEED = Number(new URLSearchParams(location.search).get("speed")) || 3;
 let realStart = performance.now(), simStart = Date.now(), session = null;
 const simNow = () => simStart + (performance.now() - realStart) * SPEED;
-const keepArrival = () => linked && currentView === "arrivals";
-const storageKey = key => "mobilink:" + key;
-function restore(key) {
-    if (!linked) return null;
-    try {
-        const saved = JSON.parse(sessionStorage.getItem(storageKey(key)));
-        if (saved?.session !== session || !Array.isArray(saved.rows)) return null;
-        for (const t of saved.rows) {
-            usedNumbers.add(t.number);
-            nextId = Math.max(nextId, t.id + 1);
-        }
-        return saved.rows;
-    } catch { return null; }
-}
-
+// T is derived locally from the first scheduled bus, never its HOLD.
+const minute = 60000;
+let reference = Math.floor(simStart / minute) * minute + 6 * minute;
+const scenario = document.getElementById("delay");
+// URL fragments survive refresh but are never sent in HTTP requests.
+scenario.value = ["#4", "#7"].includes(location.hash) ? location.hash.slice(1) : "0";
+scenario.addEventListener("change", () => {
+    history.replaceState(null, "", "#" + scenario.value);
+    render();
+});
 let currentView = "departures";
-const boards = {};              // estado de cada painel: "estação-vista" -> lista de comboios
-const shownIds = {};            // comboios mostrados no último desenho (para animar a subida)
 
-
-// Tipos de comboio: prefixo e gama de números (como nos painéis reais)
+// Tipos de comboio: numeração fixa para cada serviço
 const TRAIN_TYPES = {
-    "Alfa Pendular":   { code: "AP",   min: 120,   max: 139 },
-    "Intercidades":    { code: "IC",   min: 500,   max: 599 },
-    "Inter-Regional":  { code: "IR",   min: 800,   max: 999 },
-    "Regional":        { code: "REGI", min: 4000,  max: 4999 },
-    "Urbano":          { code: "SUBU", min: 16000, max: 18999 },
-    "Urbano Cascais":  { code: "SUBU", min: 19000, max: 19999 }
+    "Alfa Pendular":   { code: "AP",   min: 120 },
+    "Intercidades":    { code: "IC",   min: 500 },
+    "Inter-Regional":  { code: "IR",   min: 800 },
+    "Regional":        { code: "REGI", min: 4000 },
+    "Urbano":          { code: "SUBU", min: 16000 },
+    "Urbano Cascais":  { code: "SUBU", min: 19000 }
 };
 
 
@@ -160,161 +152,7 @@ const fmt = ms => {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
 
-const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-
-const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-
 const shortName = name => SHORT_NAMES[name] || name.toUpperCase();
-
-
-// ---------------- Geração de comboios ----------------
-
-// Comboios atrasados ("NOVA HORA") saem do painel à nova hora (como na realidade).
-// Mete false para saírem à hora programada, como os outros.
-const KEEP_DELAYED_UNTIL_NEW_TIME = true;
-
-// Números de comboio já usados nesta sessão: nunca se repetem
-const usedNumbers = new Set();
-let nextId = 1;
-
-function uniqueNumber(t) {
-    for (let i = 0; i < 1000; i++) {
-        const number = `${t.code} ${rand(t.min, t.max)}`;
-        if (!usedNumbers.has(number)) {
-            usedNumbers.add(number);
-            return number;
-        }
-    }
-    return `${t.code} ${t.max + usedNumbers.size}`;   // gama esgotada (não deve acontecer)
-}
-
-// Escolhe destino/origem evitando repetições:
-//  - nunca o mesmo destino que o comboio anterior (nem o de antes, se houver destinos que cheguem)
-//  - o mesmo destino não enche o painel (máx. 2 vezes quando há alternativas)
-function pickDestination(stationName, board) {
-    const all = stations[stationName].filter(([place]) => place !== stationName);
-    const places = new Set(all.map(o => o[0])).size;
-    // Com 4+ destinos evita os 2 últimos (assim, quando sai um comboio do meio,
-    // os vizinhos continuam diferentes); com poucos destinos evita só o último.
-    const recent = board.slice(places >= 4 ? -2 : -1).map(t => t.place);
-    const previous = board.length ? board[board.length - 1].place : null;
-    const maxSame = Math.max(2, Math.ceil(ROWS / places));
-    const count = place => board.filter(t => t.place === place).length;
-
-    const filters = [
-        o => !recent.includes(o[0]) && count(o[0]) < maxSame,
-        o => !recent.includes(o[0]),
-        o => o[0] !== previous,
-        () => true
-    ];
-    for (const ok of filters) {
-        const options = all.filter(ok);
-        if (options.length) return pick(options);
-    }
-}
-
-// Cria um comboio fictício com hora programada e observação fixa
-function makeTrain(stationName, scheduled, board) {
-    const [place, type, line] = pickDestination(stationName, board);
-    const t = TRAIN_TYPES[type];
-
-    // Estado do comboio (fica fixo para este comboio)
-    const r = Math.random();
-    let status = "normal";
-    let delay = 0;
-
-    if (r < 0.12) {
-        status = "cancelled";
-    } else if (r < 0.32) {
-        status = "delayed";
-        delay = rand(3, 15);
-    }
-
-    return {
-        id: nextId++,
-        place,
-        line,
-        number: uniqueNumber(t),
-        scheduled,
-        status,
-        expected: scheduled + delay * 60000
-    };
-}
-
-// Hora "redonda" ao minuto
-const roundMinute = ms => Math.ceil(ms / 60000) * 60000;
-
-function nextTime(prev) {
-    return prev + rand(1, 9) * 60000;
-}
-
-// Hora a que o comboio sai do painel
-function leavesAt(train) {
-    if (train.status === "delayed" && KEEP_DELAYED_UNTIL_NEW_TIME) return train.expected;
-    return train.scheduled;
-}
-
-function initBoard(stationName) {
-    const list = [];
-    let t = roundMinute(simNow() + 60000);
-
-    for (let i = 0; i < ROWS; i++) {
-        list.push(makeTrain(stationName, t, list));
-        t = nextTime(t);
-    }
-    return list;
-}
-
-// Quando o relógio chega à hora de um comboio, ele é apagado,
-// os de baixo sobem uma linha e entra um comboio novo no fim.
-function refreshBoard(stationName, list) {
-    const now = simNow();
-    // Keep evidence visible to the OCR throughout the three-minute transfer.
-    const remaining = list.filter(train => leavesAt(train) +
-        (keepArrival() && train.status !== "cancelled" ? 240000 : 0) > now);
-
-    while (remaining.length < ROWS) {
-        const last = remaining.length
-            ? Math.max(remaining[remaining.length - 1].scheduled, roundMinute(now))
-            : roundMinute(now);
-        remaining.push(makeTrain(stationName, nextTime(last), remaining));
-    }
-
-    return remaining;
-}
-
-
-// ---------------- Observações ----------------
-
-function getObservation(train) {
-    const now = simNow();
-    const minsLeft = (train.expected - now) / 60000;
-
-    if (train.status === "cancelled") {
-        return { text: "Suprimido", cls: "cancelled", blink: false };
-    }
-
-    if (keepArrival() && minsLeft <= 0 && train.status === "normal") {
-        return {text: "Horário CP", cls: "", blink: false};
-    }
-    if (train.status === "delayed") {
-        return {
-            text: `NOVA HORA: ${fmt(train.expected)}`,
-            cls: "delayed",
-            blink: !linked && minsLeft <= 1
-        };
-    }
-
-    if (minsLeft <= 2) {
-        return {
-            text: currentView === "departures" ? "Em embarque" : "A chegar",
-            cls: "boarding",
-            blink: !linked && minsLeft <= 1
-        };
-    }
-
-    return { text: "", cls: "", blink: false };
-}
 
 
 // ---------------- Renderização ----------------
@@ -337,13 +175,6 @@ function render() {
         return;
     }
 
-    const key = `${stationName}-${currentView}`;
-    boards[key] = refreshBoard(stationName, boards[key] || restore(key) || initBoard(stationName));
-    if (linked) {
-        try { sessionStorage.setItem(storageKey(key), JSON.stringify({session, rows: boards[key]})); }
-        catch { /* Storage is optional. */ }
-    }
-
     document.getElementById("station-name").textContent =
         select.options[select.selectedIndex].text;
 
@@ -353,30 +184,20 @@ function render() {
     document.getElementById("dest-header").textContent =
         currentView === "departures" ? "DESTINO" : "ORIGEM";
 
-    const before = shownIds[key] || [];
-    const removed = before.filter(id => !boards[key].some(t => t.id === id)).length;
-    const shift = removed > 0 && before.length > 0;
-    shownIds[key] = boards[key].map(t => t.id);
-
-    const escape = value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-    const rows = boards[key].slice(0, ROWS).map(train => {
-        const obs = getObservation(train);
-        const isNew = shift && !before.includes(train.id);
-        const classes = [
-            obs.blink ? "blink" : "",
-            shift ? (isNew ? "enter" : "shift-up") : ""
-        ].join(" ").trim();
-        return `
-            <tr class="${classes}">
-                <td class="time">${fmt(train.scheduled)}</td>
-                <td class="dest">${escape(shortName(train.place))}</td>
-                <td class="line">${escape(train.line)}</td>
-                <td class="train">${escape(train.number)}</td>
-                <td class="obs ${obs.cls}">${obs.text}</td>
-            </tr>`;
-    });
-
-    document.getElementById("train-list").innerHTML = rows.join("");
+    // A single service stays readable through both departures so that the
+    // normal OCR freshness and receipt checks still apply to each bus.
+    const [place, type, line] = stations[stationName][0];
+    const service = TRAIN_TYPES[type];
+    const delay = Number(scenario.value);
+    const observation = delay ? "NOVA HORA: " + fmt(reference + delay * minute) : "Horário CP";
+    document.getElementById("train-list").innerHTML = `
+        <tr>
+            <td class="time">${fmt(reference)}</td>
+            <td class="dest">${shortName(place)}</td>
+            <td class="line">${line}</td>
+            <td class="train">${service.code} ${service.min}</td>
+            <td class="obs ${delay ? "delayed" : ""}">${observation}</td>
+        </tr>` + '<tr class="empty"><td colspan="5"></td></tr>'.repeat(ROWS - 1);
 
     updateClock();
 }
@@ -446,10 +267,12 @@ async function syncClock() {
         const clock = await response.json();
         if (!clock.live || !clock.session || ![1, 3].includes(clock.panel_speed) ||
             !Number.isFinite(Date.parse(clock.now))) throw Error("clock");
-        if (session !== clock.session) {
-            for (const key of Object.keys(boards)) delete boards[key];
-            session = clock.session;
-        }
+        const first = Date.parse(clock.departures?.OBU_1);
+        const second = Date.parse(clock.departures?.OBU_2);
+        if (!Number.isFinite(first) || second - first !== 5 * minute || first % minute !== 0)
+            throw Error("schedule");
+        reference = first - 5 * minute;
+        session = clock.session;
         SPEED = clock.panel_speed;
         realStart = (start + performance.now()) / 2;
         simStart = Date.parse(clock.now);
@@ -457,7 +280,7 @@ async function syncClock() {
         render();
     } catch {
         session = null;
-        label.textContent = "Sem ligação ao Controller";
+        label.textContent = "Sem relógio ou horário coordenado";
         document.getElementById("train-list").replaceChildren();
         document.getElementById("clock").textContent = "--:--";
     } finally { setTimeout(syncClock, 5000); }

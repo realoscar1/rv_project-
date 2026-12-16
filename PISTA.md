@@ -23,10 +23,10 @@ A OBU 1 inicia a comunicação na RSU 1 e a OBU 2 na RSU 2. Depois da partida, a
 Segue [GUIA_REDE.md](GUIA_REDE.md) para copiar os módulos, estabelecer os túneis e arrancar RSUs e câmara. Usa o comando seguinte em vez do arranque da secção 2. O relógio do PC define as duas partidas. Prepara as janelas antes de iniciar a contagem.
 
 ```powershell
-py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --first-departure-in 180 --interval 300
+py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --panel-speed 3
 ```
 
-Abre [o dashboard](http://127.0.0.1:8080/lab/). A primeira partida está prevista para 180 s após o arranque e a segunda para mais 300 s depois. Cada processo executa uma só viagem. O intervalo de partida é planeado e pode mudar por efeito de um HOLD.
+Abre [o dashboard](http://127.0.0.1:8080/lab/). Seleciona o [cenário do painel](PAINEL_3X.md) antes de iniciar a câmara. Partidas programadas em T+5 e T+10; só a partida autorizada pode mudar. Cada processo executa uma só viagem.
 
 Substitui apenas os comandos de arranque das OBUs da secção 5 pelos seguintes, um em cada Pi Zero. Mantém as sessões SSH e confirma os IPs.
 
@@ -44,7 +44,7 @@ cd ~/mobilink-live
 python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 0 --shared-schedule --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-speed 0.40
 ```
 
-As velocidades são exemplos. Para testar uma partida pontual, mantém no painel uma única chegada com hora de há quatro minutos e atraso zero. Atualiza o painel entre viagens. A partida exige leitura confirmada nos últimos 45 s, ETA já atingida, recibo da RSU, evento recebido localmente e autorização compatível com o controlador. Sem HOLD associado, qualquer chegada válida pode satisfazer esta condição. Para testar atraso e cancelamento segue a secção 7 do guia de rede ajustando os horários. Se o sistema bloquear a partida, corrige a causa e inicia nova viagem. Não existe retoma automática após falha.
+As velocidades são exemplos. A partida exige leitura confirmada nos últimos 45 s, ETA já atingida, recibo da RSU, evento recebido localmente e autorização compatível com o controlador. Sem HOLD associado, qualquer chegada válida pode satisfazer esta condição. Se o sistema bloquear a partida, corrige a causa e inicia nova viagem. Não existe retoma automática após falha.
 
 ## Calibração local por Dead Reckoning
 

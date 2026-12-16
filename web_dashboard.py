@@ -890,7 +890,7 @@ def main():
     parser.add_argument('--protect-without-alternative',action='store_true',help='Opt in to bounded unquantified protection in external mode')
     parser.add_argument('--remote-rsus', action='store_true',
                         help='Use separate Pi RSUs via SSH on ports 8771-8773; listen on controller port 8765')
-    parser.add_argument('--first-departure-in', type=int, help='Seconds from server start to P4 departure')
+    parser.add_argument('--first-departure-in', type=int, help='Timetable seconds to P4; coordinated runs use the next full minute')
     parser.add_argument('--interval', type=int, default=300, help='Seconds between OBU departures')
     parser.add_argument('--panel-speed', type=int, choices=(1,3), default=1, help='Timetable rate. Departure offsets and interval are timetable seconds')
     parser.add_argument('--live',action='store_true',help='Wall clock and dynamically discovered train services from OCR')
@@ -903,7 +903,17 @@ def main():
         parser.error('--remote-rsus requires --external-obus')
     LAB = None if args.live else Lab()
     PANEL_TCP = PanelTCP(RAIL,external_obus=args.external_obus,allow_unquantified=args.protect_without_alternative,remote_rsus=args.remote_rsus,live=args.live)
-    if args.first_departure_in is not None:
+    # The OCR board only displays HH:MM. Align both departures to the same
+    # minute grid; no train, delay or ETA enters the controller here.
+    if args.live and args.interval == 300 and (args.first_departure_in is None or args.first_departure_in >= 300):
+        start = RAIL.clock.origin.replace(second=0, microsecond=0)
+        lead = args.first_departure_in if args.first_departure_in is not None else 600
+        first = start + timedelta(minutes=lead // 60 + 1)
+        PANEL_TCP.departures = {
+            'OBU_1': first.isoformat(),
+            'OBU_2': (first + timedelta(minutes=5)).isoformat(),
+        }
+    elif args.first_departure_in is not None:
         if not args.live or args.first_departure_in < 15 or args.interval < 1:
             parser.error('Shared timetable requires --live, lead >=15 and interval >=1')
         now = datetime.fromisoformat(RAIL.clock.now())

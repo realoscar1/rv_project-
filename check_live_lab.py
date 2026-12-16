@@ -13,7 +13,9 @@ from urllib.request import urlopen
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--panel-speed',choices=('1','3'),default='1')
-    speed=parser.parse_args().panel_speed
+    parser.add_argument('--delay',type=int,choices=(0,4,7))
+    args=parser.parse_args()
+    speed=args.panel_speed
     processes=[]
     def start(*args):
         p=subprocess.Popen([sys.executable,'-u',*args],cwd=ROOT)
@@ -25,8 +27,10 @@ def main():
             start('rsu_app.py','--rsu',f'RSU_{i}','--confirm-transfers','--scenario','config/infrastructure_oeiras.json')
             wait_until(lambda:listening(8770+i))
         for i in (1,2):
+            timing=['--arrival-min','0','--shared-schedule'] if args.delay is not None else [
+                '--arrival-min',str(4 if i==1 else 9)]
             start('physical_obu.py','--live','--obu',f'OBU_{i}','--peer-host','127.0.0.1',
-                  '--dashboard-url',BASE,'--arrival-min',str(4 if i==1 else 9),'--occupancy','10')
+                  '--dashboard-url',BASE,*timing,'--occupancy','10')
         wait_until(lambda:network()['external_obus_ready'])
         now=datetime.fromisoformat(network()['simulation_clock'])
         at=lambda m:(now+timedelta(minutes=m)).strftime('%H:%M')
@@ -53,6 +57,26 @@ def main():
             row,=consensus(frames,2)
             assert row['train']==label and row['scheduled']==at(scheduled),row
             return sender.maybe_send(row,'arrivals')
+        if args.delay is not None:
+            with urlopen(BASE+'/api/obu/clock') as r: clock=json.load(r)
+            first=datetime.fromisoformat(clock['departures']['OBU_1'])
+            now=first-timedelta(minutes=5)  # T on the board, not the capture timestamp
+            assert not now.second and not now.microsecond and now>datetime.fromisoformat(clock['now'])
+            assert datetime.fromisoformat(clock['departures']['OBU_2'])==now+timedelta(minutes=10)
+            assert clock['panel_speed']==int(speed)
+            with urlopen(BASE+'/painel/') as r: assert b'data-controller="live"' in r.read()
+            with urlopen(BASE+'/api/shared-schedule') as r: assert not json.load(r)['trains']
+            result=observe('SUBU 19000','CAIS DO SODRÉ',args.delay,0)
+            assert result['controller_processed'] and set(result['rsu_confirmed'])=={'RSU_1','RSU_2','RSU_3'},result
+            assert datetime.fromisoformat(result['eta'])==now+timedelta(minutes=args.delay)
+            assert result['hold_obu_id']==('OBU_1' if args.delay==4 else None),result
+            buses={b['obu_id']:b for b in network()['buses']}
+            for key,planned in clock['departures'].items():
+                assert buses[key]['departure']==planned
+                extra=120 if args.delay==4 and key=='OBU_1' else 0
+                assert datetime.fromisoformat(buses[key]['authorized_departure'])==datetime.fromisoformat(planned)+timedelta(seconds=extra)
+            print(f'PASS {speed}x: delay={args.delay} min; fixed departures, OCR, RSU receipts and authorization')
+            return
         result=observe('SUBU 18499','CAIS DO SODRÉ',0)
         assert result['controller_processed'] and not result['hold_obu_id'],result
         result=observe('SUBU 18499','CAIS DO SODRÉ',3)

@@ -70,7 +70,7 @@ sudo apt install python3-picamera2 python3-pil python3-numpy tesseract-ocr tesse
 ## 2. PC — Controller e dashboard (deixa ativo)
 
 ```powershell
-py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live
+py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --panel-speed 3
 ```
 
 Abre http://127.0.0.1:8080/lab/ no PC. O dashboard começa vazio, nenhum
@@ -117,7 +117,7 @@ Carro 1:
 ssh -o ExitOnForwardFailure=yes -L 8781:10.1.22.3:8781 -R 8771:127.0.0.1:8771 -R 8772:127.0.0.1:8772 -R 8773:127.0.0.1:8773 -R 8080:127.0.0.1:8080 pi@10.1.22.3
 cd ~/mobilink-live
 curl -fsS http://127.0.0.1:8080/api/obu/clock
-python3 physical_obu.py --live --obu OBU_1 --bind 10.1.22.3 --peer-host 10.1.22.4 --arrival-min 4 --dwell-min 1 --occupancy 10
+python3 physical_obu.py --live --obu OBU_1 --bind 10.1.22.3 --peer-host 10.1.22.4 --arrival-min 0 --shared-schedule --motor off --occupancy 10
 ```
 
 Carro 2:
@@ -126,14 +126,10 @@ Carro 2:
 ssh -o ExitOnForwardFailure=yes -L 8782:10.1.22.4:8782 -R 8771:127.0.0.1:8771 -R 8772:127.0.0.1:8772 -R 8773:127.0.0.1:8773 -R 8080:127.0.0.1:8080 pi@10.1.22.4
 cd ~/mobilink-live
 curl -fsS http://127.0.0.1:8080/api/obu/clock
-python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 9 --dwell-min 1 --occupancy 12
+python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 0 --shared-schedule --motor off --occupancy 12
 ```
 
-O curl devolve a hora REAL do PC e `"live":true`. Cada OBU cria um trip_id
-novo e anuncia previsão/presença de 2 em 2 segundos (não apenas no arranque).
-As partidas planeadas ficam cerca de cinco minutos apartadas: chegada estimada
-a +4/+9 min, paragem durante 1 min. Estes valores são parâmetros de cada
-autocarro, NÃO horários de comboios nem medições de GPS.
+O curl devolve o relógio do Controller a 3×. As duas partidas programadas estão separadas por 5 minutos simulados. O modo off testa a rede sem tração.
 O primeiro carro pode indicar Connection refused até arrancar o segundo.
 O dashboard deve mostrar "OBUs ligadas · V2V confirmado".
 Cada execução representa uma viagem. Para uma nova viagem real, reinicia
@@ -163,47 +159,14 @@ Não uses --truth durante a demonstração: a informação deve vir do OCR.
 
 ## 7. Testar do princípio ao fim com a câmara
 
-Pode ser usado o vosso painel V6 existente (CHEGADAS, estação de Oeiras,
-tempo à velocidade real, speed=1) ou o painel de ensaio visual controlável
-incluído: http://127.0.0.1:8080/painel-v6/live.html.
-
-O painel controlável não envia qualquer pedido ao Controller; alterar a
-hora altera exclusivamente os píxeis do ecrã. Aponta a câmara ao monitor.
-
-Para um teste previsível, escolhe a hora da primeira partida no dashboard;
-por exemplo, se OBU_1 parte 13:15 e OBU_2 às 13:20:
-
-1. No painel de teste indica uma chegada de qualquer comboio (ex.: SUBU 18413)
-   às 13:11, atraso 0; carrega Mostrar hora. Mostra o ecrã à câmara e espera
-   duas leituras concordantes. O dashboard deve receber o serviço sem HOLD:
-   chegada 13:11 + 3 min de transferência = 13:14.
-2. Mantém a mesma identidade/hora original e escreve atraso 3. O painel mostra
-   NOVA HORA: 13:14. Não mexas no dashboard. Espera o OCR reconhecer duas fotos.
-3. Agora a ligação exige aguardar até 13:17, um HOLD de cerca de 2 minutos
-   para OBU_1. O sistema compara as alternativas (partida de OBU_2 às 13:20)
-   e verifica o limite de 180 s e benefício estimado. O esperado é:
-   - Controller: DENM; RSU_1, RSU_2 e RSU_3: TRANSFER_STORED;
-   - OBU_1: TRANSFER_EVENT → LOCAL_HOLD_FEASIBLE, HOLD_REQUEST → APPROVED;
-   - OBU_2: TRANSFER_EVENT → CONNECTION_WITHOUT_HOLD;
-   - Controller: HOLD_APPROVED; dashboard mostra a partida autorizada.
-4. Ainda antes da partida planeada, volta a pôr atraso 0. Após duas fotos
-   o Controller reavalia e deve enviar HOLD_CANCEL. Confirma APPLIED na OBU.
-5. Experimenta outro número de comboio e origem. É registado sem alterar
-   qualquer ficheiro de horários. Uma hora sem atraso também é publicada.
-
-Adapta as horas à hora em que estás a testar. Começa com tempo suficiente
-para a leitura OCR e corre o teste antes de o carro partir; se necessário,
-reinicia as viagens com --arrival-min maior, mantendo a diferença de 5 min.
-Nem todo atraso implica HOLD: se a partida já passou, o atraso exigido
-excede o limite, não há alternativa conhecida ou o custo estimado é maior
-que o benefício, não se autoriza uma espera.
+Escolhe um dos [três cenários](PAINEL_3X.md) em http://127.0.0.1:8080/painel/ antes de iniciar o OCR. Não alteres as horas. Para cada experiência reinicia o Controller, as duas OBUs e o OCR.
 
 ## 8. Integração e limites
 
 A câmara publica observações confirmadas (2 de 3 fotos); o Controller valida
 o horário e cria a identidade a partir de estação, dia, origem, serviço e hora
 original. Repetições com o mesmo estado renovam o timestamp a cada ~20 s.
-O relógio é real e dados antigos deixam de ser utilizados para novas decisões.
+A idade das fotografias é medida em tempo real e dados antigos deixam de ser utilizados para novas decisões.
 Cada RSU guarda o evento e encaminha a previsão para as OBUs registadas
 na respetiva cobertura; cada OBU verifica localmente a viabilidade.
 O Controller coordena a seleção e só considera o HOLD autorizado após resposta.
@@ -211,12 +174,7 @@ A aprovação é, por defeito, automática para o laboratório; --decision rejec
 ou --decision silent permitem testar recusas/perdas. Nenhuma aprovação representa
 autorização real de um operador ferroviário.
 
-A aplicação de cada OBU aceita opcionalmente --status-file /caminho/eta.json,
-com predicted_stop_arrival e departure_time em ISO 8601 com fuso horário.
-Um sensor ou operador local pode atualizar esse ficheiro atomicamente, antes
-de existir um HOLD ativo. OBUS anunciam alterações na iteração seguinte.
-Sem esse input o estado é uma estimativa de relógio, não telemetria física:
-as coordenadas CAM são ilustrativas. Os comandos deste guia deixam os motores desligados. Para o percurso usa [PISTA.md](PISTA.md).
+Não uses --status-file com --shared-schedule. As coordenadas CAM são ilustrativas. Os comandos deste guia deixam os motores desligados. Para o percurso usa [PISTA.md](PISTA.md).
 O sistema usa TCP/JSON numa rede privada com SSH, não ETSI ITS-G5/ASN.1.
 
 Para diagnosticar: /api/rail/network mostra os recibos RSUs e respostas HOLD.

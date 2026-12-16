@@ -1,53 +1,58 @@
-# Oeiras — ensaio com painel a 3×
+# Oeiras — versão final para calibração
 
-O PC serve o painel da pasta `painel/` e dá a hora às OBUs e ao ecrã. Os dados dos comboios continuam a chegar **apenas pela câmara e pelo OCR**. Não é preciso criar um horário de comboios nem alterar a calibração dos carros.
+Se já tens a versão 3× anterior, atualiza **só o PC**. Não substituas os perfis de calibração. Para uma instalação inicial usa [GUIA_REDE.md](GUIA_REDE.md) para a distribuição e os túneis e [PISTA.md](PISTA.md) para a pista.
 
-## Atualizar
+## Arranque de uma experiência
 
-Para uma instalação de raiz segue a [distribuição e os túneis](GUIA_REDE.md). Se já tens a versão anterior com dead reckoning, para os processos, mantém a tração desligada e atualiza o PC na raiz do repositório:
+1. Para a execução anterior (OBUs, OCR e Controller), sem tração. Mantém os túneis e as três RSUs em funcionamento. Confirma que PC e Pi da câmara têm a hora real acertada e o mesmo fuso horário. No PowerShell na raiz do projeto:
 
 ```powershell
 git switch feature/physical-integration
 git pull --ff-only
+py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --panel-speed 3
 ```
 
-Copia apenas os três módulos atualizados para os Pi Zero através do Pi das RSUs. Exemplo para o Pi 4 em 192.168.0.1 e pasta MobiLink; ajusta os caminhos à pasta **onde corres** o programa em cada Pi.
+2. No PC abre [o painel](http://127.0.0.1:8080/painel/), Oeiras → Chegadas. Escolhe **Cenário** antes de iniciar a câmara. Podes abrir diretamente [sem atraso](http://127.0.0.1:8080/painel/#0), [4 minutos](http://127.0.0.1:8080/painel/#4) ou [7 minutos](http://127.0.0.1:8080/painel/#7) num novo separador. Mantém o mesmo cenário até ao fim. Não uses server.py. O fragmento do endereço não é enviado ao servidor.
+3. No [dashboard](http://127.0.0.1:8080/lab/) confirma que inicialmente não há comboios. Inicia as OBUs com os comandos abaixo, confirma V2V e só então inicia o OCR. Em cada Pi usa a pasta da versão atual. Exemplos de ensaio sem tração, assumindo perfis a 30% e P5 a 2,70 m (substitui pela distância medida).
 
-```powershell
-scp physical_obu.py obu_app.py departure_motor.py pi@192.168.0.1:~/MobiLink/
-ssh pi@192.168.0.1
-```
-
-No Pi 4:
-
+**Pi Zero 1**
 ```bash
-cd ~/MobiLink
-scp physical_obu.py obu_app.py departure_motor.py pi@10.1.22.3:~/mobilink-live/
-scp physical_obu.py obu_app.py departure_motor.py pi@10.1.22.4:~/mobilink-live/
+python3 physical_obu.py --live --obu OBU_1 --bind 10.1.22.3 --peer-host 10.1.22.4 --arrival-min 0 --shared-schedule --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-profile dr_profile.json --duty 30
 ```
 
-Preserva o dr_profile.json de cada carro. Não há ficheiros novos a copiar para a câmara. Sincroniza a hora real do PC e do Pi da câmara e usa o mesmo fuso no ecrã (Europe/Lisbon).
-
-## Arrancar
-
-Prepara os terminais e túneis antes de iniciar o Controller. No PC, em vez dos comandos de arranque do dashboard dos outros guias, corre **uma só instância**:
-
-```powershell
-py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --panel-speed 3 --first-departure-in 300 --interval 300
+**Pi Zero 2**
+```bash
+python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 0 --shared-schedule --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-profile dr_profile.json --duty 30
 ```
 
-1. Abre [o painel](http://127.0.0.1:8080/painel/) no PC. Confirma **MOBILINK ×3**, Oeiras e Chegadas. Usa um único separador para o ecrã filmado: recarregar conserva os comboios nessa sessão, mas outro separador pode gerar uma lista diferente. Não uses server.py nem abras o HTML localmente.
-2. Inicia as três RSUs, as duas [OBUs com horário comum](PISTA.md) em `--motor dry-run --shared-schedule` e a [câmara em modo live](GUIA_REDE.md). Mantém a potência calibrada de 30% nos perfis usados na pista. Confirma no [dashboard](http://127.0.0.1:8080/lab/) os dois registos, V2V, as horas lidas e as confirmações das RSUs.
-3. Um minuto do painel demora 20 segundos reais. A primeira partida está prevista 100 segundos após o arranque do Controller, não após abrir a página. A segunda está prevista aos 200 segundos. Um HOLD pode adiar a partida. Para teres 3 minutos reais de preparação, usa `--first-departure-in 540`. Se reiniciares o Controller, reinicia também as OBUs e a leitura OCR.
-4. As chegadas não suprimidas ficam visíveis mais quatro minutos do painel (80 segundos reais) para permitir novas leituras durante a transferência. A lista é aleatória: não há garantia de uma chegada válida em cada partida. Se aparecer BLOCKED_OCR, verifica a leitura, a hora de chegada e as confirmações. Não ignores o bloqueio.
+**Pi 4 da câmara** — uma só instância, com o painel visível:
+```bash
+python3 painel_cam.py --live --send --interval 5 --station-id OEIRAS --dashboard-url http://127.0.0.1:8080
+```
 
-Sem `--panel-speed 3`, o modo live continua a 1×. A pausa na P5, a estimativa de distância, os tempos de comunicação e a idade das imagens mantêm segundos reais. Testa sem tração antes de seguir as precauções da [pista](PISTA.md), com apenas um carro físico de cada vez.
+## Verificação
 
-## Verificação local sem equipamento
+T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simulados. A 3×, T ocorre após 100–120 s reais. A partida programada da OBU 1 é T+5 e a da OBU 2 é T+10, independentemente do cenário. Não uses os antigos parâmetros de partida ou intervalo. O painel deduz T da primeira partida programada, não da autorizada. Mantém uma única linha visível até ao fim para permitir leituras recentes nas duas partidas. Só a câmara transmite o serviço e a previsão ao Controller.
 
-Com os serviços anteriores parados, corre os testes um de cada vez. O segundo requer Tesseract, uma fonte compatível e as dependências da câmara.
+| Cenário | ETA | Passageiros prontos | Decisão esperada com os valores de laboratório |
+|---|---|---|---|
+| Sem atraso | T | T+3 | Sem HOLD; OBU 1 às T+5 |
+| +4 min | T+4 | T+7 | HOLD de 120 s para a OBU 1, se aprovado; autorização T+7 |
+| +7 min | T+7 | T+10 | Espera de 5 min excede o máximo de 3; ligação pela OBU 2 às T+10 |
 
+Confirma no dashboard a hora lida, os três recibos, o V2V e a partida autorizada. A decisão é do Controller e depende dos estados recebidos. Um HOLD de 2 min dura 40 s reais a 3×. O movimento e a pausa na P5 continuam em tempo real.
+
+**Segurança:** no cenário +7, a OBU 1 em modo de movimento fica bloqueada por OCR às T+5 porque o comboio ainda não chegou. Não há retoma automática. Para testar fisicamente a ligação nesse cenário, escolhe a OBU 2 e deixa a OBU 1 em `--motor off` sem argumentos de percurso. Segue [PISTA.md](PISTA.md): apenas um carro físico de cada vez. Para uma nova experiência reinicia Controller, OBUs e OCR, reposiciona os carros e volta a escolher o cenário antes da captura.
+
+## Testes locais sem GPIO
+
+Com os serviços parados, executa em PowerShell (requisitos OCR existentes):
 ```powershell
-py -3 check_dr_lab.py --panel-speed 3
-py -3 check_live_lab.py --panel-speed 3
+foreach ($speed in 1,3) {
+    py -3 check_dr_lab.py --panel-speed $speed
+    py -3 check_live_lab.py --panel-speed $speed
+    foreach ($delay in 0,4,7) {
+        py -3 check_live_lab.py --panel-speed $speed --delay $delay
+    }
+}
 ```
