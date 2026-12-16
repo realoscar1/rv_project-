@@ -180,7 +180,10 @@ function timetable(now) {
             text = currentView === "arrivals" ? "A chegar" : "Em embarque";
             cls = "boarding";
         }
-        rows.push({id, scheduled, text, cls});
+        // Último minuto antes da hora efetiva: hora e destino piscam.
+        // O comboio da experiência (id 0) não pisca no modo ligado, para não perturbar o OCR.
+        const blink = !cancelled && expected > now && expected - now <= minute && !(linked && id === 0);
+        rows.push({id, scheduled, text, cls, blink});
     }
 
     add(-2, -4);
@@ -202,8 +205,7 @@ function timetable(now) {
     return rows;
 }
 
-let previousIds = [];
-// ---------------- Renderização ----------------
+let previousIds = [], previousKey = "";
 
 // ---------------- Renderização ----------------
 
@@ -237,7 +239,11 @@ function render() {
     const services = stations[stationName].filter(([place]) => place !== stationName);
     const rows = timetable(simNow());
     const ids = rows.map(row => row.id);
-    document.getElementById("train-list").innerHTML = rows.map(({id, scheduled, text, cls}, i) => {
+    // Ao trocar de estação ou de vista não há animação de subida.
+    const key = stationName + "-" + currentView;
+    if (key !== previousKey) previousIds = [];
+    previousKey = key;
+    document.getElementById("train-list").innerHTML = rows.map(({id, scheduled, text, cls, blink}, i) => {
         const index = (id % services.length + services.length) % services.length;
         const [place, type, line] = services[index];
         const service = TRAIN_TYPES[type];
@@ -245,7 +251,7 @@ function render() {
         const old = previousIds.indexOf(id);
         const animation = !previousIds.length ? "" : old < 0 ? "enter" : old > i ? "shift-up" : "";
         return `
-            <tr class="${animation}">
+            <tr class="${animation}${blink ? " blink" : ""}">
                 <td class="time">${fmt(scheduled)}</td>
                 <td class="dest">${shortName(place)}</td>
                 <td class="line">${line}</td>
