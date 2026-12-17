@@ -93,7 +93,7 @@ class OBUNode:
                 ("route_id", "trip_id", "direction_id", "stop_id", "stop_sequence",
                  "next_stop_index", "service_status", "departure_time", "occupancy", "can_hold",
                  "destination_arrival_time", "downstream_impact_passenger_seconds",
-                 "predicted_stop_arrival","motion","tracking") if name in self.config}
+                 "predicted_stop_arrival","motion","tracking","track_lane") if name in self.config}
 
     def send_peer_status(self, peer_id):
         """Send an actual TCP message to another OBU, not via a roadside unit."""

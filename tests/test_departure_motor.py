@@ -25,6 +25,129 @@ class TestDepartureMotor(unittest.TestCase):
         self.assertEqual(self.step(), "BLOCKED_TRACK_BUSY")
         self.drive.route.start.assert_not_called()
 
+    def dual(self):
+        from unittest.mock import Mock
+        self.drive.route = Mock()
+        self.drive.route.start.return_value = "TO_P5"
+        self.node.config.update(track_lane=1, track_session="session")
+        self.bus.update(track_lane=1, hold_origin_state=None)
+        self.bus["motion"] = "HARDWARE_WAIT_DEPARTURE"
+        self.net["buses"][1].update(track_lane=2, motion="HARDWARE_WAIT_DEPARTURE")
+        self.net.update(dual_track=True, session="session", lanes={"OBU_1": 1, "OBU_2": 2})
+        self.node.peer_registry = {"OBU_2": dict(sender_id="OBU_2", receiver_id="OBU_1",
+            timestamp=self.at(-1), payload=dict(track_lane=2, trip_id="t"))}
+
+    def refresh_time(self, seconds):
+        self.net["simulation_clock"] = self.at(seconds)
+        for bus in self.net["buses"]:
+            bus["reported_at"] = self.at(seconds-1)
+            bus["peer_observations"][0]["timestamp"] = self.at(seconds-1)
+        self.node.peer_registry["OBU_2"]["timestamp"] = self.at(seconds-1)
+
+    def test_two_lanes_regular_departure_before_train(self):
+        self.dual()
+        self.drive.mode = "hardware"  # mock route; no GPIO
+        self.event["eta"] = self.at(120)  # +7 scenario, train arrives after OBU_1
+        self.assertEqual(self.step(), "TO_P5")
+        self.drive.route.start.assert_called_once()
+
+    def test_two_lanes_regular_after_train(self):
+        self.dual()
+        self.event["eta"] = self.at(-180)
+        self.assertEqual(self.step(), "TO_P5")
+
+    def test_two_lanes_regular_without_rail_event(self):
+        self.dual()
+        self.net["ocr_evidence"] = []
+        self.assertEqual(self.step(), "TO_P5")
+
+    def test_two_lanes_same_lane_blocked(self):
+        self.dual()
+        self.net["buses"][1]["track_lane"] = 1
+        self.assertEqual(self.step(), "BLOCKED_TRACK_CONFIG")
+        self.drive.route.start.assert_not_called()
+
+    def test_two_lanes_peer_disagrees(self):
+        self.dual()
+        self.node.peer_registry["OBU_2"]["payload"]["track_lane"] = 1
+        self.assertEqual(self.step(), "BLOCKED_TRACK_CONFIG")
+
+    def test_two_lanes_peer_missing(self):
+        self.dual()
+        self.node.peer_registry = {}
+        self.assertEqual(self.step(), "BLOCKED_TRACK_CONFIG")
+
+    def test_two_lanes_requires_explicit_controller_mode(self):
+        self.dual()
+        self.net["dual_track"] = False
+        self.assertEqual(self.step(), "BLOCKED_TRACK_CONFIG")
+
+    def test_two_lanes_controller_restarted(self):
+        self.dual()
+        self.net["session"] = "new"
+        self.assertEqual(self.step(), "BLOCKED_TRACK_CONFIG")
+
+    def test_two_lanes_no_unconfirmed_hold_departure(self):
+        self.dual()
+        self.bus["pending_control"] = True
+        self.assertEqual(self.step(), "BLOCKED_AUTHORIZATION")
+
+    def setup_held(self):
+        self.dual()
+        self.drive.hold_event = "e"
+        self.node.active_request_id = "h"
+        self.node.authorized_departure = self.at(120)
+        self.bus.update(authorized_departure=self.at(120), hold_state="ACTIVE",
+                        hold_request_id="h", hold_event_id="e", hold_origin_state="ACTIVE")
+        # T+4 arrival, T+5 planned departure, T+7 authorized departure.
+        self.event.update(eta=self.at(-60), observed_at=self.at(-62))
+        self.refresh_time(-60)
+
+    def expire_held(self):
+        self.bus.update(hold_state="NONE", hold_origin_state="EXPIRED")
+        self.refresh_time(120)
+
+    def test_two_lanes_held_departure_after_row_disappears(self):
+        self.setup_held()
+        self.assertEqual(self.step(-60), "WAIT_HOLD")
+        self.assertIsNotNone(self.drive.hold_arrival)
+        self.expire_held()
+        self.assertEqual(self.step(120), "TO_P5")
+        self.drive.route.start.assert_called_once()
+        self.assertEqual(self.event["observed_at"], self.at(-62))
+
+    def test_two_lanes_held_stale_forecast_without_witness(self):
+        self.setup_held()
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_OCR")
+
+    def test_two_lanes_held_cancellation_invalidates_witness(self):
+        self.setup_held()
+        self.step(-60)
+        self.event["cancelled"] = True
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_OCR")
+
+    def test_two_lanes_held_changed_eta_invalidates_witness(self):
+        self.setup_held()
+        self.step(-60)
+        self.event["eta"] = self.at(180)
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_OCR")
+
+    def test_two_lanes_wrong_hold_event(self):
+        self.setup_held()
+        self.step(-60)
+        self.bus["hold_event_id"] = "different"
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_OCR")
+
+    def test_two_lanes_confirmed_release(self):
+        self.dual()
+        self.bus.update(authorized_departure=self.at(0), hold_origin_state="CANCELLED")
+        self.net["ocr_evidence"] = []
+        self.assertEqual(self.step(), "TO_P5")
+
     def test_once(self):
         self.step();self.step(2)
         self.assertEqual(self.motor.commands,[('f',20),('s',0)])

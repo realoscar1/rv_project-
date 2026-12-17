@@ -11,7 +11,9 @@ from check_external_obus import BASE, get, wait_for
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--panel-speed", type=int, choices=(1,3), default=1)
-    rate = parser.parse_args().panel_speed
+    parser.add_argument("--dual-track", action="store_true")
+    args = parser.parse_args()
+    rate = args.panel_speed
     processes = []
 
     def launch(*args):
@@ -24,7 +26,8 @@ def main():
 
     try:
         launch("web_dashboard.py", "--port", "18080", "--external-obus", "--live",
-               "--panel-speed", str(rate), "--first-departure-in", str(16*rate), "--interval", str(3*rate))
+               "--panel-speed", str(rate), "--first-departure-in", str(16*rate), "--interval", str(3*rate),
+               *(["--dual-track"] if args.dual_track else []))
         wait_for(lambda: get("/api/obu/clock")["ok"])
         start = time.monotonic()
         times = get("/api/obu/clock")["departures"]
@@ -33,19 +36,24 @@ def main():
             peer = launch("physical_obu.py", "--live", "--obu", f"OBU_{i}", "--arrival-min", "0",
                           "--shared-schedule", "--dashboard-url", BASE, "--peer-host", "127.0.0.1",
                           "--route", "--motor", "dry-run", "--p5-m", "2.7", "--p5-dwell", "2",
-                          "--dr-speed", "1")
+                          "--dr-speed", "1", *(["--lane", str(i)] if args.dual_track else []))
         wait_for(lambda: snapshot()["external_obus_ready"])
         now = datetime.now().astimezone()
-        hhmm = (now-timedelta(minutes=4)).strftime("%H:%M")
+        # In two-lane mode, both buses must leave even before this train arrives.
+        hhmm = (now+timedelta(minutes=4 if args.dual_track else -4)).strftime("%H:%M")
         observation = dict(kind="arrival_board_consensus", confirmed=True, station_id="OEIRAS",
                            view="arrivals", state_votes=2, train_label="TEST", origin="LISBOA",
                            scheduled_hhmm=hhmm, eta_hhmm=hhmm, status="scheduled", observed_at=now.isoformat())
         assert get("/api/rail/live-observation", observation)["delivery"]["controller_processed"]
         seen = {"OBU_1": set(), "OBU_2": set()}
         dwell = {}
+        overlap = False
         deadline = time.monotonic()+35
         while time.monotonic() < deadline:
             buses = snapshot()["buses"]
+            if args.dual_track:
+                assert [b["track_lane"] for b in buses] == [1, 2]
+                overlap |= all(b["tracking"]["phase"] in ("TO_P5", "TO_END") for b in buses)
             for bus in buses:
                 phase = bus["tracking"]["phase"]
                 key = bus["obu_id"]
@@ -62,6 +70,8 @@ def main():
         assert all({"AT_P4","TO_P5","AT_P5","TO_END","ROUTE_CUTOFF"} <= phases
                    for phases in seen.values()), seen
         assert all(bus["rsu_id"] == "RSU_3" for bus in buses)
+        if args.dual_track:
+            assert overlap, "Both routes completed but no simultaneous movement was observed"
         peer.terminate()
         peer.wait(timeout=4)
         wait_for(lambda: not snapshot()["external_obus_ready"])

@@ -14,14 +14,17 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--panel-speed',choices=('1','3'),default='1')
     parser.add_argument('--delay',type=int,choices=(0,4,7))
+    parser.add_argument('--dual-track',action='store_true')
     args=parser.parse_args()
+    if args.dual_track and args.delay is None:
+        parser.error('--dual-track requires an explicit --delay scenario')
     speed=args.panel_speed
     processes=[]
     def start(*args):
         p=subprocess.Popen([sys.executable,'-u',*args],cwd=ROOT)
         processes.append(p)
     try:
-        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus','--panel-speed',speed)
+        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus','--panel-speed',speed,*(['--dual-track'] if args.dual_track else []))
         wait_until(lambda:network()['registered_buses']==0)
         for i in range(1,4):
             start('rsu_app.py','--rsu',f'RSU_{i}','--confirm-transfers','--scenario','config/infrastructure_oeiras.json')
@@ -30,7 +33,8 @@ def main():
             timing=['--arrival-min','0','--shared-schedule'] if args.delay is not None else [
                 '--arrival-min',str(4 if i==1 else 9)]
             start('physical_obu.py','--live','--obu',f'OBU_{i}','--peer-host','127.0.0.1',
-                  '--dashboard-url',BASE,*timing,'--occupancy','10')
+                  '--dashboard-url',BASE,*timing,'--occupancy','10',
+                  *(['--lane',str(i),'--route','--motor','dry-run','--p5-m','2.7','--p5-dwell','2','--dr-speed','1'] if args.dual_track else []))
         wait_until(lambda:network()['external_obus_ready'])
         now=datetime.fromisoformat(network()['simulation_clock'])
         at=lambda m:(now+timedelta(minutes=m)).strftime('%H:%M')
@@ -64,6 +68,8 @@ def main():
             assert not now.second and not now.microsecond and now>datetime.fromisoformat(clock['now'])
             assert datetime.fromisoformat(clock['departures']['OBU_2'])==now+timedelta(minutes=10)
             assert clock['panel_speed']==int(speed)
+            if args.dual_track:
+                assert clock['dual_track'] and clock['lanes']=={'OBU_1':1,'OBU_2':2}
             with urlopen(BASE+'/painel/') as r: assert b'data-controller="live"' in r.read()
             with urlopen(BASE+'/api/shared-schedule') as r: assert not json.load(r)['trains']
             result=observe('SUBU 19000','CAIS DO SODRÉ',args.delay,0)
@@ -72,6 +78,8 @@ def main():
             assert result['hold_obu_id']==('OBU_1' if args.delay==4 else None),result
             buses={b['obu_id']:b for b in network()['buses']}
             for key,planned in clock['departures'].items():
+                if args.dual_track:
+                    assert buses[key]['track_lane'] == int(key[-1])
                 assert buses[key]['departure']==planned
                 extra=120 if args.delay==4 and key=='OBU_1' else 0
                 assert datetime.fromisoformat(buses[key]['authorized_departure'])==datetime.fromisoformat(planned)+timedelta(seconds=extra)

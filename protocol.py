@@ -209,6 +209,8 @@ def validate_message(message: dict[str, Any]) -> dict[str, Any]:
             raise ProtocolError("CAM heading/speed out of range")
 
     if message_type in ("BUS_STATUS", "V2V_STATUS"):
+        if "track_lane" in payload and (type(payload["track_lane"]) is not int or payload["track_lane"] not in (1, 2)):
+            raise ProtocolError("Invalid track_lane")
         stops = payload["stop_sequence"]
         if not stops or not all(isinstance(stop, str) and stop.strip() for stop in stops):
             raise ProtocolError("'stop_sequence' must contain nonempty stop IDs")

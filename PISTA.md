@@ -14,7 +14,7 @@ O teste usa duas OBUs, três RSUs locais, uma leitura de painel sintética e uma
 
 ## Geometria e horários
 
-Os dois carros seguem a mesma reta de 5,40 m, um de cada vez no ensaio físico. Assumimos que a frente do carro parte da P4 em 0 m. O HOLD ferroviário atua na P4. A P5 é a segunda paragem, com tempo de permanência local configurável. Mede a P5 a partir da P4 e substitui 2.70 nos exemplos. Não há coordenada física confirmada para a P5.
+No modo normal os dois carros seguem a mesma reta de 5,40 m, um de cada vez no ensaio físico. O modo explícito de duas faixas usa duas retas fisicamente independentes de 5,40 m, cada uma com a sua P4, P5, fim e margem de travagem; consulta [PAINEL_3X.md](PAINEL_3X.md#dois-autocarros-regulares-em-faixas-independentes). Assumimos que a frente do carro parte da P4 em 0 m. O HOLD ferroviário atua na P4. A P5 é a segunda paragem, com tempo de permanência local configurável. Mede a P5 a partir da P4 e substitui 2.70 nos exemplos. Não há coordenada física confirmada para a P5.
 
 A OBU 1 inicia a comunicação na RSU 1 e a OBU 2 na RSU 2. Depois da partida, a RSU 2 serve a P5. A mudança para a RSU 3 ocorre aos 4,20 m estimados, ponto médio entre 3,30 e 5,10 m. São associações TCP lógicas, sem medição de cobertura por rádio. O dashboard mostra os horários iniciais e, na coluna DR, a distância estimada, velocidade comandada, fase e previsão até ao corte da tração na P5.
 
@@ -53,7 +53,7 @@ Só a câmara do painel é utilizada. Cada Pi Zero estima a posição a partir d
 1. Mede três percursos no piso de ensaio, com bateria semelhante e o mesmo PWM. Usa a fita métrica e um cronómetro. Regista a distância percorrida desde o arranque até ao corte da tração em metros, a duração até ao corte em segundos e o avanço após o corte em metros. Usa distâncias semelhantes às dos troços reais. Repete a calibração se mudares o PWM ou o piso.
 2. Em cada Pi Zero, na pasta `~/mobilink-live`, copia o [modelo](dr_profile.example.json) com `cp -n dr_profile.example.json dr_profile.json`. Edita o ficheiro com `nano dr_profile.json`. Define `obu` como `OBU_1` ou `OBU_2`, `duty` como o PWM inteiro de 1 a 30 e preenche as três linhas. Usa números com ponto decimal. Os campos `distance`, `seconds` e `coast` correspondem às três medições. Os valores nulos impedem o arranque.
 3. No comando da OBU selecionada, substitui `--dr-speed 0.30` ou `--dr-speed 0.40` por `--dr-profile dr_profile.json --duty PWM_MEDIDO`, com o valor medido. Mantém `--motor dry-run` para verificar a estimativa e a pausa na P5 antes de ativar GPIO. Os valores de exemplo de velocidade só são aceites em simulação.
-4. Deixa a outra OBU ligada e fora da trajetória. Usa `--motor off` nessa OBU e retira `--route`, `--p5-m`, `--p5-dwell` e `--dr-speed` ou `--dr-profile` com os respetivos valores. O percurso físico exige que a outra OBU comunique motor desligado.
+4. No modo de faixa única, deixa a outra OBU ligada e fora da trajetória. Usa `--motor off` nessa OBU e retira `--route`, `--p5-m`, `--p5-dwell` e `--dr-speed` ou `--dr-profile` com os respetivos valores. O percurso físico exige que a outra OBU comunique motor desligado.
 5. Verifica cablagem, polaridade, direção e corte de alimentação independente. Faz o primeiro ensaio com rodas suspensas e supervisão. Apenas na OBU selecionada, muda `--motor dry-run` para `--motor hardware` e confirma localmente. Mantém a pista livre e reserva espaço depois do fim. Compara os pontos de paragem com a fita métrica.
 
 ## Como interpretar a posição
