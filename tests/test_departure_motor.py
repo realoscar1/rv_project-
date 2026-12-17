@@ -10,13 +10,13 @@ class TestDepartureMotor(unittest.TestCase):
         self.at=lambda s:(self.now+timedelta(seconds=s)).isoformat()
         self.motor=DryRunMotor()
         self.drive=DepartureMotor(self.motor,20,.25,'dry-run')
-        self.node=SimpleNamespace(config=dict(obu_id='OBU_1',trip_id='t',service_status='AT_STOP',departure_time=self.at(0)),authorized_departure=self.at(0),active_request_id=None,rsu_id='RSU_1')
+        self.node=SimpleNamespace(config=dict(obu_id='OBU_1',trip_id='t',service_status='AT_STOP',departure_time=self.at(0)),authorized_departure=self.at(0),active_request_id=None,rsu_id='RSU_1',max_hold_seconds=180)
         self.bus=dict(obu_id='OBU_1',registered=True,reported_at=self.at(-1),trip_id='t',rsu_id='RSU_1',pending_control=False,hold_state='NONE',departure=self.at(0),authorized_departure=self.at(0),peer_observations=[dict(obu_id='OBU_2',timestamp=self.at(-2))])
         self.event=dict(event_id='e',message_id='m',confirmed=['RSU_1'],cancelled=False,observed_at=self.at(-5),eta=self.at(-180))
         self.net=dict(live=True,external_obus_ready=True,simulation_clock=self.at(0),buses=[self.bus,dict(self.bus,obu_id='OBU_2',peer_observations=[dict(obu_id='OBU_1',timestamp=self.at(-2))])],ocr_evidence=[self.event])
         self.drive.observe({'payload':dict(event_id='e',source_message_id='m')})
     def step(self,seconds=0):
-        return self.drive.evaluate(self.node,self.net,self.now+timedelta(seconds=seconds),lambda s:None,lambda:seconds)
+        return self.drive.evaluate(self.node,self.net,self.now+timedelta(seconds=seconds),lambda s:None,lambda:seconds/self.node.config.get("panel_speed",1))
     def test_two_armed_cars(self):
         from unittest.mock import Mock
         self.drive.mode = "hardware"
@@ -110,37 +110,77 @@ class TestDepartureMotor(unittest.TestCase):
     def test_two_lanes_held_departure_after_row_disappears(self):
         self.setup_held()
         self.assertEqual(self.step(-60), "WAIT_HOLD")
-        self.assertIsNotNone(self.drive.hold_arrival)
         self.expire_held()
         self.assertEqual(self.step(120), "TO_P5")
+        self.assertEqual(self.drive.departure_basis, "HOLD_DEADLINE")
         self.drive.route.start.assert_called_once()
         self.assertEqual(self.event["observed_at"], self.at(-62))
 
-    def test_two_lanes_held_stale_forecast_without_witness(self):
+    def test_two_lanes_physical_report_stale_before_eta_at_3x(self):
+        # Reproduce 12:16:22 OCR, 12:19 ETA, 12:20 planned, 12:22 HOLD deadline.
         self.setup_held()
+        self.node.config["panel_speed"] = 3
+        self.event.update(observed_at=self.at(-218), eta=self.at(-60))
+        self.assertGreater((-60+218)/3, 45)
+        self.assertEqual(self.step(-60), "WAIT_HOLD")
+        self.refresh_time(0)
+        self.assertEqual(self.step(0), "WAIT_HOLD")
+        self.drive.route.start.assert_not_called()
         self.expire_held()
-        self.assertEqual(self.step(120), "BLOCKED_OCR")
+        self.assertEqual(self.step(120), "TO_P5")
+        self.assertEqual(self.drive.departure_basis, "HOLD_DEADLINE")
+        self.assertEqual(self.event["observed_at"], self.at(-218))
 
-    def test_two_lanes_held_cancellation_invalidates_witness(self):
+    def test_two_lanes_held_no_ocr_at_agreed_deadline(self):
         self.setup_held()
-        self.step(-60)
+        self.net["ocr_evidence"] = []
+        self.expire_held()
+        self.assertEqual(self.step(120), "TO_P5")
+        self.assertEqual(self.drive.departure_basis, "HOLD_DEADLINE")
+
+    def test_two_lanes_held_cancelled_train_does_not_extend_hold(self):
+        self.setup_held()
         self.event["cancelled"] = True
         self.expire_held()
-        self.assertEqual(self.step(120), "BLOCKED_OCR")
+        self.assertEqual(self.step(120), "TO_P5")
 
-    def test_two_lanes_held_changed_eta_invalidates_witness(self):
+    def test_two_lanes_held_changed_eta_does_not_extend_hold(self):
         self.setup_held()
-        self.step(-60)
         self.event["eta"] = self.at(180)
         self.expire_held()
-        self.assertEqual(self.step(120), "BLOCKED_OCR")
+        self.assertEqual(self.step(120), "TO_P5")
+
+    def test_two_lanes_held_pending_cancellation_blocked(self):
+        self.setup_held()
+        self.expire_held()
+        self.bus["pending_control"] = True
+        self.assertEqual(self.step(120), "BLOCKED_AUTHORIZATION")
+        self.drive.route.start.assert_not_called()
 
     def test_two_lanes_wrong_hold_event(self):
         self.setup_held()
-        self.step(-60)
         self.bus["hold_event_id"] = "different"
         self.expire_held()
-        self.assertEqual(self.step(120), "BLOCKED_OCR")
+        self.assertEqual(self.step(120), "BLOCKED_AUTHORIZATION")
+
+    def test_two_lanes_wrong_hold_request(self):
+        self.setup_held()
+        self.bus["hold_request_id"] = "different"
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_AUTHORIZATION")
+
+    def test_two_lanes_missing_local_hold_approval(self):
+        self.setup_held()
+        self.node.active_request_id = None
+        self.expire_held()
+        self.assertEqual(self.step(120), "BLOCKED_AUTHORIZATION")
+
+    def test_two_lanes_excessive_hold_not_authorized(self):
+        self.setup_held()
+        self.node.authorized_departure = self.at(181)
+        self.bus.update(authorized_departure=self.at(181), hold_state="NONE", hold_origin_state="EXPIRED")
+        self.refresh_time(181)
+        self.assertEqual(self.step(181), "BLOCKED_AUTHORIZATION")
 
     def test_two_lanes_confirmed_release(self):
         self.dual()

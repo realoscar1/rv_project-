@@ -66,7 +66,7 @@ python3 physical_obu.py --live --obu OBU_1 --bind 10.1.22.3 --peer-host 10.1.22.
 python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 0 --shared-schedule --lane 2 --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-profile dr_profile.json --duty 30
 ```
 
-Escolhe #0, #4 ou #7 no painel e inicia a câmara como acima. Confirma ambas as faixas e V2V no dashboard. As partidas regulares não exigem que o comboio já tenha chegado; um HOLD aprovado exige o evento específico, recebido localmente e confirmado pela RSU. Durante a espera, uma previsão OCR recente que atinge a ETA pode ser conservada durante o intervalo de transbordo, mesmo quando a linha desaparece do painel. Não é confirmação física de chegada nem renovação artificial de timestamps; uma supressão ou uma nova ETA invalida a previsão anterior. Sem evidência válida para um HOLD a OBU bloqueia.
+Escolhe #0, #4 ou #7 no painel e inicia a câmara como acima. Confirma ambas as faixas e V2V no dashboard. As partidas regulares e o fim de um HOLD confirmado dependem do horário autorizado, não da frescura do OCR. No fim do HOLD, a OBU valida o mesmo pedido e evento ferroviário aprovados localmente e pelo Controller, o limite máximo de espera, a viagem, o relógio, a sessão, a comunicação V2V, as faixas e a inexistência de controlos pendentes. Se o comboio tiver desaparecido do painel ou a leitura estiver antiga, o autocarro retoma o serviço na hora autorizada; isso não comprova a chegada do comboio nem o embarque. A decisão de criar, atualizar ou cancelar o HOLD continua a pertencer ao Controller. Sem autorização consistente a partida fica bloqueada.
 
 | Cenário | OBU 1 | OBU 2 |
 |---|---|---|
@@ -78,7 +78,7 @@ Após validação de cada percurso com as rodas suspensas, calibração por veí
 
 Com 5 min de intervalo a 3×, os percursos físicos podem não coincidir no tempo; ambos continuam a circular na mesma experiência. Para demonstrar sobreposição temporal **separadamente**, no cenário #0 acrescenta `--interval 30` ao Controller (10 s reais entre partidas); ajusta o intervalo às durações realmente medidas. Os horários e resultados da tabela acima aplicam-se apenas ao intervalo normal de 300 s. O painel ferroviário mantém a referência T derivada da primeira partida.
 
-Testes sem GPIO: `python check_dr_lab.py --dual-track --panel-speed 3` demonstra sobreposição com velocidades simuladas; `python check_live_lab.py --dual-track --panel-speed 3 --delay 0` (também 4 e 7) valida a decisão e horário com OCR de imagem gerada, não o movimento físico.
+Testes sem GPIO: `python check_dr_lab.py --dual-track --panel-speed 3` demonstra sobreposição com velocidades simuladas; `python check_live_lab.py --dual-track --panel-speed 3 --delay 0` (também 4 e 7) valida a decisão e horário com OCR de imagem gerada, não o movimento físico. Para verificar os dois percursos completos no caso +4 com uma única leitura OCR que fica antiga antes da ETA, usa `python check_live_lab.py --dual-track --panel-speed 3 --delay 4 --run-routes` (cerca de quatro minutos, sem GPIO).
 
 ## Testes locais sem GPIO
 

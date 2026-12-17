@@ -99,8 +99,7 @@ def run(args, drive=None):
     def evaluate_motion(now):
         if not drive or drive.final: return
         evidence=None
-        if (now>=datetime.fromisoformat(node.authorized_departure)
-                or (args.lane is not None and node.active_request_id)):
+        if now>=datetime.fromisoformat(node.authorized_departure):
             start=time.monotonic()
             with urlopen(args.dashboard_url.rstrip("/")+"/api/rail/network",timeout=1.5) as res:
                 evidence=json.load(res)["network"]
@@ -108,7 +107,11 @@ def run(args, drive=None):
         previous=drive.state
         drive.evaluate(node,evidence,now)
         cfg["motion"]=drive.state if drive.state=="DRY_RUN_COMPLETE" else drive.mode.upper()+"_"+drive.state
-        if drive.state!=previous: print(f"{args.obu}: MOTOR {cfg['motion']}",flush=True)
+        if drive.state!=previous:
+            basis = f"; departure_basis={drive.departure_basis}" if drive.departure_basis else ""
+            if drive.departure_basis == "HOLD_DEADLINE":
+                basis += "; railway boarding not verified by OCR"
+            print(f"{args.obu}: MOTOR {cfg['motion']}{basis}",flush=True)
         if drive.state in ("DRY_RUN_COMPLETE","PULSE_COMPLETE","ROUTE_RUNNING") or (drive.route and drive.route.started):
             cfg["can_hold"]=False
             cfg["service_status"]="DEPARTED"

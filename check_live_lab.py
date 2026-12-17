@@ -15,16 +15,21 @@ def main():
     parser.add_argument('--panel-speed',choices=('1','3'),default='1')
     parser.add_argument('--delay',type=int,choices=(0,4,7))
     parser.add_argument('--dual-track',action='store_true')
+    parser.add_argument('--run-routes',action='store_true',
+                        help='Wait for both complete dry-run routes after a single stale +4 OCR observation')
     args=parser.parse_args()
     if args.dual_track and args.delay is None:
         parser.error('--dual-track requires an explicit --delay scenario')
+    if args.run_routes and not (args.dual_track and args.delay==4 and args.panel_speed=='3'):
+        parser.error('--run-routes requires --dual-track --delay 4 --panel-speed 3')
     speed=args.panel_speed
     processes=[]
     def start(*args):
         p=subprocess.Popen([sys.executable,'-u',*args],cwd=ROOT)
         processes.append(p)
     try:
-        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus','--panel-speed',speed,*(['--dual-track'] if args.dual_track else []))
+        start('web_dashboard.py','--port','18080','--live','--external-obus','--remote-rsus','--panel-speed',speed,*(['--dual-track'] if args.dual_track else []),
+              *(['--first-departure-in','300'] if args.run_routes else []))
         wait_until(lambda:network()['registered_buses']==0)
         for i in range(1,4):
             start('rsu_app.py','--rsu',f'RSU_{i}','--confirm-transfers','--scenario','config/infrastructure_oeiras.json')
@@ -84,6 +89,38 @@ def main():
                 extra=120 if args.delay==4 and key=='OBU_1' else 0
                 assert datetime.fromisoformat(buses[key]['authorized_departure'])==datetime.fromisoformat(planned)+timedelta(seconds=extra)
             print(f'PASS {speed}x: delay={args.delay} min; fixed departures, OCR, RSU receipts and authorization')
+            if args.run_routes:
+                # Do not refresh the OCR observation. It must already be
+                # older than the former 45-second gate at the train ETA.
+                net=network()
+                ev=next(e for e in net['ocr_evidence'] if e['event_id']==result['event_id'])
+                assert (datetime.fromisoformat(ev['eta'])-datetime.fromisoformat(ev['observed_at'])).total_seconds()/3>45,ev
+                authorized={key:datetime.fromisoformat(bus['authorized_departure']) for key,bus in buses.items()}
+                deadline=time.monotonic()+max(0,(max(authorized.values())-datetime.fromisoformat(net['simulation_clock'])).total_seconds()/3)+35
+                seen=set()
+                while time.monotonic()<deadline:
+                    net=network()
+                    pc=datetime.fromisoformat(net['simulation_clock'])
+                    for bus in net['buses']:
+                        key=bus['obu_id']
+                        motion=bus['motion']
+                        phase=(bus.get('tracking') or {}).get('phase')
+                        assert 'BLOCKED' not in motion and (not phase or not phase.startswith('ROUTE_') or phase=='ROUTE_CUTOFF'),bus
+                        if phase in ('TO_P5','AT_P5','TO_END','ROUTE_CUTOFF'):
+                            assert pc>=authorized[key],(key,pc,authorized[key])
+                            if key not in seen:
+                                assert (pc-authorized[key]).total_seconds()/3 < 8,(key,pc,authorized[key])
+                                seen.add(key)
+                        if key=='OBU_1' and key in seen:
+                            assert (pc-datetime.fromisoformat(ev['observed_at'])).total_seconds()/3>45
+                    if all((b.get('tracking') or {}).get('phase')=='ROUTE_CUTOFF' for b in net['buses']):
+                        assert seen=={'OBU_1','OBU_2'},seen
+                        assert all(b['rsu_id']=='RSU_3' for b in net['buses']),net['buses']
+                        print('PASS 3x: stale OCR before ETA, confirmed +4 HOLD deadline, both complete dry-run routes')
+                        break
+                    time.sleep(.35)
+                else:
+                    raise AssertionError(('Dual route completion timed out',net['buses']))
             return
         result=observe('SUBU 18499','CAIS DO SODRÉ',0)
         assert result['controller_processed'] and not result['hold_obu_id'],result

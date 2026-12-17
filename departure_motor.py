@@ -60,7 +60,7 @@ class DepartureMotor:
         self.final = False
         self.received = {}
         self.hold_event = None
-        self.hold_arrival = None
+        self.departure_basis = None
         self.last_clock = None
         self.route = None
 
@@ -74,74 +74,35 @@ class DepartureMotor:
         self.state = 'BLOCKED_' + reason
         self.motor.stop()
 
-    def _matching_hold_event(self, node, network, bus):
-        # The Controller and local OBU must agree on the exact accepted request.
-        if (not self.hold_event or bus.get("hold_event_id") != self.hold_event
-                or not node.active_request_id or bus.get("hold_request_id") != node.active_request_id):
-            return None
-        return next((e for e in network.get("ocr_evidence", [])
-                     if e["event_id"] == self.hold_event
-                     and self.received.get(e["event_id"]) == (e["message_id"], False)
-                     and node.rsu_id in e["confirmed"] and not e["cancelled"]), None)
+    def _dual_departure_reason(self, node, bus, local):
+        """End a bounded HOLD at the mutually authorized departure.
 
-    def _hold_arrival_ready(self, node, network, bus, pc):
-        """Keep a bounded witness of a fresh ETA that was reached while waiting.
-
-        This is forecast evidence, not a sensor measurement of train arrival.
-        A later cancellation, changed ETA or unconfirmed event cannot use it.
-        No OCR timestamp is rewritten when the board row disappears.
+        OCR is a forecast used to decide whether to hold, not a sensor for
+        passenger boarding or road clearance. Once the agreed HOLD expires,
+        a regular service must resume even if that forecast is stale.
         """
-        e = self._matching_hold_event(node, network, bus)
-        if e is None:
-            self.hold_arrival = None
-            return False
-        eta = stamp(e["eta"])
-        rate = node.config.get("panel_speed", 1)
-        if self.hold_arrival and self.hold_arrival[:2] != (e["event_id"], eta):
-            self.hold_arrival = None
-        if eta > pc:
-            self.hold_arrival = None
-            return False
-        age = (pc-stamp(e["observed_at"])).total_seconds()/rate
-        if -5 <= age <= 45:
-            self.hold_arrival = (e["event_id"], eta, pc)
-            return True
-        # The default transfer is 180 timetable seconds. Permit only that
-        # bounded interval plus the existing departure tolerance.
-        return (self.hold_arrival is not None and age >= 0
-                and 0 <= (pc-self.hold_arrival[2]).total_seconds() <= 180 + 6*rate
-                and 0 <= (pc-eta).total_seconds() <= 180 + 6*rate)
-
-    def _observe_waiting_hold(self, node, network, now):
-        if not network or network.get("live") is not True or not network.get("external_obus_ready"):
-            self.hold_arrival = None
-            return
-        cfg = node.config
-        pc = stamp(network["simulation_clock"])
-        bus = next((b for b in network.get("buses", []) if b["obu_id"] == cfg["obu_id"]), None)
-        if (not bus or bus.get("trip_id") != cfg["trip_id"] or bus.get("pending_control", True)
-                or bus.get("hold_origin_state") not in ("ACTIVE", "EXPIRED")
-                or bus.get("authorized_departure") != node.authorized_departure
-                or abs((pc-now).total_seconds()) > 2*cfg.get("panel_speed", 1)):
-            self.hold_arrival = None
-            return
-        self._hold_arrival_ready(node, network, bus, pc)
-
-    def _dual_departure_reason(self, node, network, bus, pc, local):
-        """A regular service does not depend on a particular train arriving."""
         if "hold_origin_state" not in bus:
             return "AUTHORIZATION"
         state = bus["hold_origin_state"]
         planned = stamp(node.config["departure_time"])
         if state in ("ACTIVE", "EXPIRED"):
-            if local <= planned or not self._hold_arrival_ready(node, network, bus, pc):
-                return "OCR"
+            # A local, accepted HOLD and the Controller record must identify
+            # the same request and train event. No pending controls, clock,
+            # session, track and V2V checks are enforced by evaluate().
+            if (not self.hold_event or bus.get("hold_event_id") != self.hold_event
+                    or not node.active_request_id
+                    or bus.get("hold_request_id") != node.active_request_id
+                    or not 0 < (local-planned).total_seconds() <= node.max_hold_seconds):
+                return "AUTHORIZATION"
+            self.departure_basis = "HOLD_DEADLINE"
         elif state in ("CANCELLED", "RELEASED"):
             if node.active_request_id or local < planned:
                 return "AUTHORIZATION"
+            self.departure_basis = "CONFIRMED_RELEASE"
         elif state is None:
             if node.active_request_id or local != planned:
                 return "AUTHORIZATION"
+            self.departure_basis = "REGULAR_TIMETABLE"
         else:
             return "AUTHORIZATION"
         return None
@@ -158,10 +119,6 @@ class DepartureMotor:
                 return self.state
         self.last_clock = (now,monotonic())
         if now < local:
-            if cfg.get("track_lane") is not None and node.active_request_id:
-                self._observe_waiting_hold(node, network, now)
-            else:
-                self.hold_arrival = None
             self.state = 'WAIT_HOLD' if node.active_request_id else 'WAIT_DEPARTURE'
             return self.state
         if (now-local).total_seconds()/rate>6:
@@ -188,7 +145,7 @@ class DepartureMotor:
               stamp(bus['departure'])!=stamp(cfg['departure_time']) or
               stamp(bus['authorized_departure'])!=local or cfg['service_status']!='AT_STOP'):
             self.inhibit('AUTHORIZATION')
-        elif cfg.get("track_lane") is not None and (reason := self._dual_departure_reason(node, network, bus, pc, local)):
+        elif cfg.get("track_lane") is not None and (reason := self._dual_departure_reason(node, bus, local)):
             self.inhibit(reason)
         elif cfg.get("track_lane") is None and not any((not node.active_request_id or not self.hold_event or self.hold_event == e['event_id'])
                      and self.received.get(e['event_id'])==(e['message_id'],False)
