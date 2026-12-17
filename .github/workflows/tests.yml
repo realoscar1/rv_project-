@@ -20,7 +20,13 @@ jobs:
 
       - run: python check_external_obus.py
       - run: python check_dr_lab.py
+      - run: python check_dr_lab.py --dual-track --panel-speed 3
       - run: python check_split_lab.py
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-por fonts-dejavu-core
       - run: python check_live_lab.py
+      - run: |
+          for delay in 0 4 7; do
+            python check_live_lab.py --dual-track --panel-speed 3 --delay "$delay" || exit 1
+          done
+      - run: python check_live_lab.py --dual-track --panel-speed 3 --delay 4 --run-routes
       - run: python check_motor_lab.py

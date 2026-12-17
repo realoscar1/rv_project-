@@ -46,7 +46,7 @@ footer{padding:1cqw 1.4cqw;background:#004d49;font-size:1.65cqw;display:flex;jus
 </main>
 <script>
 const byId = id => document.getElementById(id);
-const hhmm = iso => iso ? iso.slice(11,16) : "—";
+const hhmm = iso => iso ? iso.slice(11, iso.slice(17,19)==="00" ? 16 : 19) : "—";
 
 function state(bus) {
     if (!bus?.registered) return ["Sem atualização", ""];
@@ -59,7 +59,12 @@ function state(bus) {
         const mins = (Date.parse(bus.authorized_departure) - Date.parse(bus.departure)) / 60000;
         return [mins > 0 ? "Em espera +"+mins+" min" : "Em espera", "wait"];
     }
-    if (motion.startsWith("DRY")) return ["Simulação", ""];
+    if (motion.startsWith("DRY")) {
+        if (phase === "ROUTE_CUTOFF") return ["Simulação concluída", "ok"];
+        if (phase === "AT_P5") return ["Simulação · P5", "ok"];
+        if (phase === "TO_P5" || phase === "TO_END") return ["Simulação · percurso", "ok"];
+        return ["Simulação · aguarda", ""];
+    }
     if (motion === "OFF") return ["Motor desligado", ""];
     if (phase === "ROUTE_CUTOFF") return ["Fim do percurso", ""];
     if (phase === "AT_P5") return ["Na paragem P5", "ok"];

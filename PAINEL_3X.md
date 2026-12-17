@@ -32,7 +32,7 @@ python3 painel_cam.py --live --send --interval 5 --station-id OEIRAS --dashboard
 
 ## Verificação
 
-T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simulados. A 3×, T ocorre após 100–120 s reais. A partida programada da OBU 1 é T+5 e a da OBU 2 é T+10, independentemente do cenário. Não uses os antigos parâmetros de partida ou intervalo. O painel deduz T da primeira partida programada, não da autorizada. Em Oeiras, identifica o **SUBU 19000, Cais do Sodré** pelo número, não pela posição. Só este comboio recebe o atraso do cenário. Mantém-se no painel de chegadas até T+14 para renovar as leituras OCR. Os outros serviços incluem alterações de hora e supressões automáticas, mesmo em «Sem atraso». Dois serviços iniciais saem antes de T; os seguintes estão programados a partir de T+15, de três em três minutos. A lista renova-se sem sorteios. Só a câmara transmite o serviço e a previsão ao Controller.
+T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simulados. A 3×, T ocorre após 100–120 s reais. A partida programada da OBU 1 é T+5 e a da OBU 2 é T+10, independentemente do cenário. Não uses os antigos parâmetros de partida ou intervalo. O painel deduz T da primeira partida programada, não da autorizada. Em Oeiras, identifica o **SUBU 19000, Cais do Sodré** pelo número, não pela posição. Só este comboio recebe o atraso do cenário. Na versão atual do painel, a linha desaparece à hora prevista de chegada (tal como as outras linhas). Os outros serviços incluem alterações de hora e supressões automáticas, mesmo em «Sem atraso». Dois serviços iniciais saem antes de T; os seguintes estão programados a partir de T+15, de três em três minutos. A lista renova-se sem sorteios. Só a câmara transmite o serviço e a previsão ao Controller.
 
 | Cenário | ETA | Passageiros prontos | Decisão esperada com os valores de laboratório |
 |---|---|---|---|
@@ -42,7 +42,43 @@ T é o início do minuto seguinte ao arranque do Controller mais 5 minutos simul
 
 Confirma no dashboard a hora lida, os três recibos, o V2V e a partida autorizada. A decisão é do Controller e depende dos estados recebidos. Um HOLD de 2 min dura 40 s reais a 3×. O movimento e a pausa na P5 continuam em tempo real.
 
-**Segurança:** no cenário +7, a OBU 1 em modo de movimento fica bloqueada por OCR às T+5 porque o comboio ainda não chegou. Não há retoma automática. Para testar fisicamente a ligação nesse cenário, escolhe a OBU 2 e deixa a OBU 1 em `--motor off` sem argumentos de percurso. Segue [PISTA.md](PISTA.md): apenas um carro físico de cada vez. Para uma nova experiência reinicia Controller, OBUs e OCR, reposiciona os carros e volta a escolher o cenário antes da captura.
+**Faixa única (modo por defeito):** conserva-se a antiga proteção por OCR e apenas um carro físico de cada vez. No cenário +7, para testar a ligação deixa a OBU 1 com motor desligado. Para os dois carros físicos nos três cenários, usa o modo de duas faixas descrito abaixo. Para uma nova experiência reinicia Controller, OBUs e OCR, reposiciona os carros e volta a escolher o cenário antes da captura.
+
+## Dois autocarros regulares em faixas independentes
+
+Segue [PISTA.md](PISTA.md). As duas faixas têm de estar fisicamente separadas de P4 até ao fim, incluindo a zona de paragem e a margem de travagem. A configuração não é um sensor de obstáculos.
+
+Com os túneis e RSUs já ativos, começa por testar sem GPIO nos dois Pi Zero:
+
+```powershell
+py -3 web_dashboard.py --port 8080 --external-obus --remote-rsus --live --panel-speed 3 --dual-track
+```
+
+**OBU 1** (perfil próprio):
+
+```bash
+python3 physical_obu.py --live --obu OBU_1 --bind 10.1.22.3 --peer-host 10.1.22.4 --arrival-min 0 --shared-schedule --lane 1 --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-profile dr_profile.json --duty 30
+```
+
+**OBU 2** (perfil próprio):
+
+```bash
+python3 physical_obu.py --live --obu OBU_2 --bind 10.1.22.4 --peer-host 10.1.22.3 --arrival-min 0 --shared-schedule --lane 2 --motor dry-run --route --p5-m 2.70 --p5-dwell 5 --dr-profile dr_profile.json --duty 30
+```
+
+Escolhe #0, #4 ou #7 no painel e inicia a câmara como acima. Confirma ambas as faixas e V2V no dashboard. As partidas regulares e o fim de um HOLD confirmado dependem do horário autorizado, não da frescura do OCR. No fim do HOLD, a OBU valida o mesmo pedido e evento ferroviário aprovados localmente e pelo Controller, o limite máximo de espera, a viagem, o relógio, a sessão, a comunicação V2V, as faixas e a inexistência de controlos pendentes. Se o comboio tiver desaparecido do painel ou a leitura estiver antiga, o autocarro retoma o serviço na hora autorizada; isso não comprova a chegada do comboio nem o embarque. A decisão de criar, atualizar ou cancelar o HOLD continua a pertencer ao Controller. Sem autorização consistente a partida fica bloqueada.
+
+| Cenário | OBU 1 | OBU 2 |
+|---|---|---|
+| 0 min | T+5 | T+10 |
+| 4 min | T+7, HOLD aprovado | T+10 |
+| 7 min | T+5, antes do comboio | T+10 |
+
+Após validação de cada percurso com as rodas suspensas, calibração por veículo, supervisão e corte independente, reinicia toda a experiência e seleciona `--motor hardware` em ambos os comandos apenas se as faixas estiverem fisicamente isoladas. Não reutilizes a mesma pista para os dois carros armados. A faixa declarada pelo OBU deve corresponder ao Controller e ao V2V recebido. Configuração incompatível ou perda de comunicação impede a partida ou interrompe o percurso, sem retoma automática.
+
+Com 5 min de intervalo a 3×, os percursos físicos podem não coincidir no tempo; ambos continuam a circular na mesma experiência. Para demonstrar sobreposição temporal **separadamente**, no cenário #0 acrescenta `--interval 30` ao Controller (10 s reais entre partidas); ajusta o intervalo às durações realmente medidas. Os horários e resultados da tabela acima aplicam-se apenas ao intervalo normal de 300 s. O painel ferroviário mantém a referência T derivada da primeira partida.
+
+Testes sem GPIO: `python check_dr_lab.py --dual-track --panel-speed 3` demonstra sobreposição com velocidades simuladas; `python check_live_lab.py --dual-track --panel-speed 3 --delay 0` (também 4 e 7) valida a decisão e horário com OCR de imagem gerada, não o movimento físico. Para verificar os dois percursos completos no caso +4 com uma única leitura OCR que fica antiga antes da ETA, usa `python check_live_lab.py --dual-track --panel-speed 3 --delay 4 --run-routes` (cerca de quatro minutos, sem GPIO).
 
 ## Testes locais sem GPIO
 

@@ -6,6 +6,7 @@ No external Python dependencies or live transport-operator connections.
 """
 from __future__ import annotations
 import argparse
+from track_config import DUAL_LANES, lane_matches
 import json
 import socket
 import tempfile
@@ -368,11 +369,12 @@ class PanelTCP:
     not by calling ControllerRouter.process directly. RSUs and OBUs use the
     existing Phase 9 TCP applications and operator decision engine.
     """
-    def __init__(self, rail: RailBridge, *, external_obus=False, allow_unquantified=False, remote_rsus=False, live=False):
+    def __init__(self, rail: RailBridge, *, external_obus=False, allow_unquantified=False, remote_rsus=False, live=False, dual_track=False):
         self.rail = rail
         self.lock = threading.RLock()
         self.live = live
         self.departures = {}
+        self.dual_track = dual_track
         self.lab = Lab('approved', scenario_path=ROOT / 'config/infrastructure_oeiras.json' if live else PANEL_SCENARIO,
                        initial_clock='2026-12-02T08:48:00+00:00', external_obus=external_obus, remote_rsus=remote_rsus, live=live,
                        live_clock=rail.clock if live else None)
@@ -421,6 +423,8 @@ class PanelTCP:
             message = self.bus_report(key, config)
             if not message or not 0 <= (now-datetime.fromisoformat(message['timestamp'])).total_seconds() <= (6*self.speed if self.live else 300):
                 return False
+            if self.dual_track and not lane_matches(message['payload'].get('track_lane'), key):
+                return False
             peer = 'OBU_2' if key == 'OBU_1' else 'OBU_1'
             if not any(x['obu_id']==peer and 0 <= (now-datetime.fromisoformat(x['timestamp'])).total_seconds() <= (6*self.speed if self.live else 300)
                        for x in message['payload'].get('peer_observations', [])):
@@ -443,6 +447,10 @@ class PanelTCP:
                            if h['obu_id']==key and h['trip_id']==p.get('trip_id')),None) if self.live else None
             buses.append({'trip_id':p.get('trip_id'),'reported_at':msg['timestamp'] if msg else None,
                 'tracking':p.get('tracking'), 'motion':p.get('motion','OFF'),'pending_control':bool(controls or uncertain),
+                'track_lane':p.get('track_lane'),
+                'hold_origin_state':previous.get('state') if previous else None,
+                'hold_request_id':previous.get('request_id') if previous else None,
+                'hold_event_id':previous.get('event_id') if previous else None,
                 'obu_id':key,'route_id':p['route_id'],'departure':p.get('departure_time'),
                 'authorized_departure':hold['hold_until'] if hold else (previous['hold_until'] if previous else p.get('departure_time')),
                 'hold_state':'ACTIVE' if hold else ('UNKNOWN' if uncertain or not msg else 'NONE'),
@@ -457,6 +465,9 @@ class PanelTCP:
         return {
             'simulation_clock':lab.clock.now(), 'panel_speed':self.speed,
             'live':self.live,
+            'dual_track':self.dual_track,
+            'session':self.lab.clock.origin.isoformat() if self.live else None,
+            'lanes':DUAL_LANES if self.dual_track else {},
             'ocr_evidence':list(self.ocr_evidence.values())[-50:],
             'mode':'TCP_JSON_EXTERNAL_OBUS' if self.external_obus else 'TCP_JSON_LOCAL_SIMULATION',
             'external_obus_ready':self.external_ready(),
@@ -694,7 +705,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route == '/api/obu/clock':
             if not PANEL_TCP or not PANEL_TCP.external_obus:
                 return self.respond({'ok':False,'error':'Start dashboard with --external-obus'},503)
-            return self.respond({'ok':True,'now':PANEL_TCP.lab.clock.now(),'mode':'EXTERNAL_OBUS','live':PANEL_TCP.live,'panel_speed':PANEL_TCP.speed,'session':PANEL_TCP.lab.clock.origin.isoformat() if PANEL_TCP.live else None,'departures':PANEL_TCP.departures})
+            return self.respond({'ok':True,'now':PANEL_TCP.lab.clock.now(),'mode':'EXTERNAL_OBUS','live':PANEL_TCP.live,'panel_speed':PANEL_TCP.speed,'session':PANEL_TCP.lab.clock.origin.isoformat() if PANEL_TCP.live else None,'departures':PANEL_TCP.departures,'dual_track':PANEL_TCP.dual_track,'lanes':DUAL_LANES if PANEL_TCP.dual_track else {}})
         elif route == '/api/rail/network':
             return self.respond({'ok':True,'network':PANEL_TCP.snapshot() if PANEL_TCP else None})
         elif route.startswith('/painel/'):
@@ -894,24 +905,27 @@ def main():
     parser.add_argument('--interval', type=int, default=300, help='Seconds between OBU departures')
     parser.add_argument('--panel-speed', type=int, choices=(1,3), default=1, help='Timetable rate. Departure offsets and interval are timetable seconds')
     parser.add_argument('--live',action='store_true',help='Wall clock and dynamically discovered train services from OCR')
+    parser.add_argument('--dual-track',action='store_true',help='Explicit two physically separated lanes; both OBUs must declare their assigned lane')
     args = parser.parse_args()
     if args.live and not args.external_obus: parser.error('--live requires --external-obus')
+    if args.dual_track and not args.live: parser.error('--dual-track requires --live --external-obus')
+    if args.dual_track and args.interval < 1: parser.error('--dual-track interval must be positive')
     if not args.live and args.panel_speed != 1:
         parser.error("--panel-speed 3 requires --live")
     if args.live: RAIL=LiveRail(speed=args.panel_speed)
     if args.remote_rsus and not args.external_obus:
         parser.error('--remote-rsus requires --external-obus')
     LAB = None if args.live else Lab()
-    PANEL_TCP = PanelTCP(RAIL,external_obus=args.external_obus,allow_unquantified=args.protect_without_alternative,remote_rsus=args.remote_rsus,live=args.live)
+    PANEL_TCP = PanelTCP(RAIL,external_obus=args.external_obus,allow_unquantified=args.protect_without_alternative,remote_rsus=args.remote_rsus,live=args.live,dual_track=args.dual_track)
     # The OCR board only displays HH:MM. Align both departures to the same
     # minute grid; no train, delay or ETA enters the controller here.
-    if args.live and args.interval == 300 and (args.first_departure_in is None or args.first_departure_in >= 300):
+    if args.live and (args.interval == 300 or args.dual_track) and (args.first_departure_in is None or args.first_departure_in >= 300):
         start = RAIL.clock.origin.replace(second=0, microsecond=0)
         lead = args.first_departure_in if args.first_departure_in is not None else 600
         first = start + timedelta(minutes=lead // 60 + 1)
         PANEL_TCP.departures = {
             'OBU_1': first.isoformat(),
-            'OBU_2': (first + timedelta(minutes=5)).isoformat(),
+            'OBU_2': (first + timedelta(seconds=args.interval)).isoformat(),
         }
     elif args.first_departure_in is not None:
         if not args.live or args.first_departure_in < 15 or args.interval < 1:

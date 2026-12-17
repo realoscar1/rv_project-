@@ -330,7 +330,8 @@ async function syncClock() {
             !Number.isFinite(Date.parse(clock.now))) throw Error("clock");
         const first = Date.parse(clock.departures?.OBU_1);
         const second = Date.parse(clock.departures?.OBU_2);
-        if (!Number.isFinite(first) || second - first !== 5 * minute || first % minute !== 0)
+        if (!Number.isFinite(first) || !Number.isFinite(second) || first % minute !== 0 ||
+            (clock.dual_track ? second <= first : second - first !== 5 * minute))
             throw Error("schedule");
         reference = first - 5 * minute;
         session = clock.session;

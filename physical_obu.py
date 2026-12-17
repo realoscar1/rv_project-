@@ -16,6 +16,7 @@ import time
 from urllib.request import urlopen
 from obu_app import OBUNode
 from protocol import MAX_MESSAGE_BYTES, decode_message
+from track_config import DUAL_LANES, lane_matches
 
 ROOT = Path(__file__).resolve().parent
 SCENARIO = ROOT / "config/scenario_oeiras_panel_tcp.json"
@@ -36,6 +37,8 @@ def run(args, drive=None):
     raw = json.loads((ROOT / "config/infrastructure_oeiras.json" if args.live else SCENARIO).read_text(encoding="utf-8"))
     cfg = dict(next(b for b in raw["obus"] if b["obu_id"] == args.obu))
     peer = next(b for b in raw["obus"][:2] if b["obu_id"] != args.obu)
+    if args.lane is not None:
+        cfg["track_lane"] = args.lane
     if args.arrival_min is not None and not args.live:
         arrival = REFERENCE + timedelta(minutes=args.arrival_min)
         departure = arrival + timedelta(minutes=args.dwell_min)
@@ -57,6 +60,11 @@ def run(args, drive=None):
         rate = data.get("panel_speed", 1)
         if rate not in (1, 3) or rate != cfg.setdefault("panel_speed", rate):
             raise ValueError("Timetable rate changed. Restart the OBU.")
+        if (data.get("dual_track", False) is not (args.lane is not None)
+                or (args.lane is not None and data.get("lanes") != DUAL_LANES)):
+            raise ValueError("Controller and OBU track topology differ. Restart with matching modes.")
+        if args.lane is not None and (not data.get("session") or data["session"] != cfg.setdefault("track_session", data["session"])):
+            raise ValueError("Dual-track controller session changed. Restart the OBU.")
         if args.shared_schedule and departures and data.get("departures") != departures:
             raise ValueError("Controller schedule changed. Restart the OBU.")
         departures.update(data.get("departures", {}))
@@ -99,8 +107,12 @@ def run(args, drive=None):
         previous=drive.state
         drive.evaluate(node,evidence,now)
         cfg["motion"]=drive.state if drive.state=="DRY_RUN_COMPLETE" else drive.mode.upper()+"_"+drive.state
-        if drive.state!=previous: print(f"{args.obu}: MOTOR {cfg['motion']}",flush=True)
-        if drive.state in ("DRY_RUN_COMPLETE","PULSE_COMPLETE","ROUTE_RUNNING"):
+        if drive.state!=previous:
+            basis = f"; departure_basis={drive.departure_basis}" if drive.departure_basis else ""
+            if drive.departure_basis == "HOLD_DEADLINE":
+                basis += "; railway boarding not verified by OCR"
+            print(f"{args.obu}: MOTOR {cfg['motion']}{basis}",flush=True)
+        if drive.state in ("DRY_RUN_COMPLETE","PULSE_COMPLETE","ROUTE_RUNNING") or (drive.route and drive.route.started):
             cfg["can_hold"]=False
             cfg["service_status"]="DEPARTED"
 
@@ -171,14 +183,13 @@ def run(args, drive=None):
                             with urlopen(args.dashboard_url.rstrip("/")+"/api/rail/network", timeout=.5) as res:
                                 net = json.load(res)["network"]
                             peer_msg = node.peer_registry.get(peer["obu_id"])
-                            occupied = args.motor == "hardware" and not any(
-                                b["obu_id"] == peer["obu_id"] and b.get("motion") == "OFF"
-                                for b in net["buses"])
-                            if occupied or not net["external_obus_ready"] or not peer_msg or not 0 <= (
+                            from departure_motor import track_block_reason
+                            track_reason = track_block_reason(node, net, args.motor == "hardware", True)
+                            if track_reason or not net["external_obus_ready"] or not peer_msg or not 0 <= (
                                 datetime.fromisoformat(net["simulation_clock"]) -
                                 datetime.fromisoformat(peer_msg["timestamp"])
                             ).total_seconds() <= 3 * cfg["panel_speed"]:
-                                route.stop("LINK")
+                                route.stop(track_reason or "LINK")
                     try:
                         node.send_peer_status(peer["obu_id"])
                     except OSError:
@@ -232,11 +243,15 @@ def main():
     parser.add_argument("--depart-in-seconds",type=int,help="Seconds from launch, for an OBU already at stop")
     parser.add_argument("--route",action="store_true",help="Two-stop dead reckoning run")
     parser.add_argument("--shared-schedule", action="store_true")
+    parser.add_argument("--lane", type=int, choices=(1, 2),
+                        help="Physically separate lane in explicit --dual-track controller mode")
     parser.add_argument("--p5-m", type=float, help="Second stop in metres from P4 at START")
     parser.add_argument("--p5-dwell", type=float, default=5)
     parser.add_argument("--dr-speed", type=float, help="Simulated speed in m/s, dry-run only")
     parser.add_argument("--dr-profile", type=Path, help="Local PWM calibration JSON")
     args=parser.parse_args()
+    if args.lane is not None and (not args.route or not args.shared_schedule or not lane_matches(args.lane, args.obu)):
+        parser.error("--lane requires --route, --shared-schedule and matching OBU (OBU_1=1, OBU_2=2)")
     if args.route and (args.p5_m is None or (args.dr_speed is None) == (args.dr_profile is None)):
         parser.error("--route requires --p5-m and exactly one of --dr-profile or --dr-speed")
     if args.dr_profile and not args.route:
@@ -267,7 +282,8 @@ def main():
                     dwell=args.p5_dwell, simulated_speed=args.dr_speed, profile=args.dr_profile)
             if args.motor=="hardware":
                 action="one timed DR route without position feedback" if args.route else f"one {args.seconds}s pulse"
-                if input(f"{args.obu}: verify wiring, clear track, power cutoff and supervision. Arm {action} at {args.duty}%? Type {args.obu} to arm: ").strip()!=args.obu:
+                lane_text = f"; verify exclusive lane {args.lane}, physically separate from the other lane for the entire course" if args.lane is not None else ""
+                if input(f"{args.obu}: verify wiring, clear track, power cutoff and supervision{lane_text}. Arm {action} at {args.duty}%? Type {args.obu} to arm: ").strip()!=args.obu:
                     return
                 for sig in (signal.SIGTERM,signal.SIGHUP):
                     signal.signal(sig,interrupt)
